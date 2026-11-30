@@ -1,0 +1,43 @@
+# Unheard alternates of GRID_fr_fr, best raw WER first, grouped by the identity
+# each one is heard as. For: audition.py --voice-list cache/cloning/GRID_fr_fr/alternates.txt
+# cluster<TAB>role<TAB>voice
+1	alt1	h_itf_arm
+1	alt2	h_frm_arm
+2	alt1	h_frf_caf
+2	alt2	h_chf_caf
+3	alt1	h_frm_cam
+3	alt2	h_dem_cam
+4	alt1	h_frm_chf
+4	alt2	h_itf_chf
+5	alt1	h_frm_def
+5	alt2	h_nem_def
+6	alt1	h_frf_dem
+6	alt2	h_frm_dem
+7	alt1	h_ptm_esf
+7	alt2	h_dem_esf
+8	alt1	h_frf_esm
+8	alt2	h_frm_esm
+9	alt1	h_frm_frf
+9	alt2	h_itf_frf
+10	alt1	h_frf_frm
+10	alt2	h_itf_frm
+11	alt1	h_frm_hif
+11	alt2	h_itf_hif
+12	alt1	h_itf_him
+12	alt2	h_frm_him
+13	alt1	h_frm_itf
+13	alt2	h_nef_itf
+14	alt1	h_frf_itm
+14	alt2	h_esm_itm
+15	alt1	h_frm_nef
+15	alt2	h_frf_nef
+16	alt1	h_ptf_nem
+16	alt2	h_frf_nem
+17	alt1	h_frm_nlf
+17	alt2	h_ptf_nlf
+18	alt1	h_dem_nlm
+18	alt2	h_frf_nlm
+19	alt1	h_arm_ptf
+19	alt2	h_frf_ptf
+20	alt1	h_frf_ptm
+20	alt2	h_dem_ptm
