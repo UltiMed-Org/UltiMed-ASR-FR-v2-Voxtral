@@ -1,8 +1,8 @@
 # Voxtral TTS: adding voices (plan and running log)
 
-**STATUS:** Track A answered its French question (A6, A7) and is now being generalised. A7 established that 39 voices are 20 speakers and that identity lives entirely in the 36 acoustic codes, which is what makes A8 worth running: the acoustic donor picks who a voice is, the semantic donor picks how well it reads a language, and only the second half varies by language. A8 (branch `hybrid_voices`) builds the full grid, 380 hybrids plus 100 sparse mixes in three arity tiers, and benchmarks all 500 voices on 30 FLEURS sentences in each of 8 languages. Pool is minted and registered; the sweep has not started and needs the GPU for days. End goal is a HuggingFace push of the serving setup plus the voices and their metrics.
+**STATUS:** Track C (2026-12-04) opened: move speaker identity through the 36 acoustic codes only, with a global transform instead of a per-frame search. C1 measured on CPU: the covariance-aware `gauss` map doubles similarity to the target (0.17 -> 0.34, nearest voice = target in 42% of 76 conversions) but stops far below the 0.89 ceiling, and the outputs land between voices (median similarity to the nearest shipped voice 0.42), which is what the dataset wants if they are still speech; that last part is unmeasured. Earlier status: Track A answered its French question (A6, A7) and is now being generalised. A7 established that 39 voices are 20 speakers and that identity lives entirely in the 36 acoustic codes, which is what makes A8 worth running: the acoustic donor picks who a voice is, the semantic donor picks how well it reads a language, and only the second half varies by language. A8 (branch `hybrid_voices`) builds the full grid, 380 hybrids plus 100 sparse mixes in three arity tiers, and benchmarks all 500 voices on 30 FLEURS sentences in each of 8 languages. Pool is minted and registered; the sweep has not started and needs the GPU for days. End goal is a HuggingFace push of the serving setup plus the voices and their metrics.
 
-**NEXT ACTION:** run the grid: `sudo -E ./voxtral/cloning/grid.sh` under tmux. It is 8 languages x 500 voices x 30 sentences, about 120,000 takes and 89 h of GPU, resumable at any point (stop the language in flight with `RUN=GRID_<lang> ./voxtral/cloning/stop_all.sh` and re-launch the same command later; `./voxtral/cloning/grid.sh --list` says where each language got to). Reports with `./voxtral/cloning/grid_report.sh`, which is safe to run while the sweep is still going. Still open from A7 and not blocking: nobody has listened to the 29 kept French voices, whose audition copy is at `<drop box>/voxtral_29_voix` (regenerate with `uv run voxtral/cloning/audition.py --dest DIR`).
+**NEXT ACTION:** (Track C) once CrispASR is back up on :8002 (after the v2.1 training frees the GPU, about 2026-12-05 14:00), run `CRISPASR_API_KEY=... ./voxtral/cloning/restyle.py listen` and listen to `cache/cloning/C1/novel/` and the `gauss` files in `cache/cloning/C1/conv/`, then close C1 and decide on C2. (Track A, older) run the grid: `sudo -E ./voxtral/cloning/grid.sh` under tmux. It is 8 languages x 500 voices x 30 sentences, about 120,000 takes and 89 h of GPU, resumable at any point (stop the language in flight with `RUN=GRID_<lang> ./voxtral/cloning/stop_all.sh` and re-launch the same command later; `./voxtral/cloning/grid.sh --list` says where each language got to). Reports with `./voxtral/cloning/grid_report.sh`, which is safe to run while the sweep is still going. Still open from A7 and not blocking: nobody has listened to the 29 kept French voices, whose audition copy is at `<drop box>/voxtral_29_voix` (regenerate with `uv run voxtral/cloning/audition.py --dest DIR`).
 
 Everything below is unchanged from before the benchmark.
 
@@ -900,6 +900,62 @@ Estimated: 1 h per voice once the pipeline works.
 
 **Result:**
 
+## Track C: new speakers by re-styling the acoustic codes (no encoder needed)
+
+Added 2026-12-04 (Claude Code). Track B died on the semantic half: 8192 unordered rows per frame, no encoder to seed the search, and no way to train one from only 20 speakers (B6, B7, B8). A7 found the way around it: identity lives in the 36 acoustic (FSQ) codes, the semantic code only decides how well a voice reads a language (hybrid 0.86 ECAPA similarity to its acoustic donor, 0.20 to its semantic donor). So Track C never searches the semantic stream: it borrows it from a clean French reader and only moves the acoustic stream, through a global transform with tens of parameters instead of 36 codes per frame.
+
+Goal, in order of value: (1) speakers that are none of the 20 shipped ones, for acoustic diversity in the UltiMed dataset; (2) resemblance to a chosen real voice, a bonus. Speaker identity is judged by ECAPA (`speechbrain/spkrec-ecapa-voxceleb`, `voice_distance.SAME_SPEAKER` 0.50; shipped voices sit at most 0.53 from each other, A6), intelligibility by CrispASR CER.
+
+Concretely, a voice prefix is `[N, 37]` table-space codes: column 0 semantic (0..8191), columns 1..36 acoustic levels (0..20). For a source utterance `x` of shape `[T, 36]` and the statistics of a target voice (mean `[36]`, covariance `[36, 36]`, pooled over its shipped prefix and its ~36 minted B7 utterances), the transforms tested are:
+
+```python
+y = x - mu_s + mu_t                                   # offset, 36 params
+y = (x - mu_s) / sd_s * sd_t + mu_t                   # affine, 72 params
+y[:, d] = quantile(tgt[:, d], cdf_src_d(x[:, d]))     # quantile, per dim
+y = mu_t + (x - mu_s) @ A.T                           # gauss: optimal transport between Gaussians
+# A = S^-1/2 (S^1/2 T S^1/2)^1/2 S^-1/2, also moves the cross-dim correlations
+y = clip(rint(y), 0, 20)                              # every frame stays a valid code tuple
+```
+
+Code: `voxtral/cloning/restyle.py` (CPU only, decodes with `decoder.py`, scores with `voice_distance.py`). Artifacts: `cache/cloning/C1/`.
+
+### [ ] C1. Offline conversion test (CPU, no server)
+
+Convert real minted utterances of `fr_female` and `fr_male` (2 each, cut to 150 frames = 12 s) towards each of the other 19 voices with the 4 transforms, decode, and score each result against every voice's reference embedding (mean ECAPA of 3 of its own decoded minted utterances, never the converted one). Then `restyle.py novel`: interpolate (t = 0.5) and extrapolate (t = 1.5) between two random voices' Gaussians and apply the `gauss` map.
+
+Acceptance: at least one transform moves identity, i.e. the converted utterance's nearest voice is the target in most pairs and its similarity to the target clearly exceeds the untouched utterance's (e.g. 0.2 -> above 0.5), while the speech stays intelligible by ear. For `novel`, at least some outputs sit below 0.5 from every shipped voice and still sound like speech.
+
+**Result:** (2026-12-04, partial: identity measured, intelligibility not yet) 2 source utterances each of `fr_female` and `fr_male` x 19 targets x 4 transforms = 304 conversions, 12 s each, CPU decode about 3 s per take, the whole grid 25 min. References: mean ECAPA embedding of 3 decoded minted utterances per voice. An untouched utterance scores 0.894 against its own voice (the ceiling) and 0.170 against a different one (the floor).
+
+| method | mean sim to source | mean sim to target | nearest = target | sim to target > 0.5 |
+|---|---|---|---|---|
+| offset | 0.546 | 0.213 | 0% | 0% |
+| affine | 0.513 | 0.226 | 5% | 0% |
+| quantile | 0.500 | 0.235 | 7% | 3% |
+| gauss | 0.366 | 0.338 | 42% | 8% |
+
+Per-dim transforms (mean, spread, marginal distribution) barely move identity: the output stays nearest the source voice in over 90% of cases. Only the full-covariance optimal transport map moves it, which fits B8's finding that the acoustic dims are strongly coupled: identity sits in how the 36 dims co-vary, not in their individual levels. Even `gauss` stops halfway: similarity to the target 0.34 against a 0.89 ceiling, and the misses stay nearest the source (39 of 44 misses are nearest `fr_female` or `fr_male`). Targets differ a lot: `pt_male` 0.48 and `ar_male` 0.45 (4 of 4 hits), `hi_male` 0.19 and `casual_female` 0.25 (0 of 4). F0 follows: 91 to 231 Hz over the `gauss` outputs.
+
+`novel` (`fr_female` content, 12 random voice pairs, interpolation t = 0.5 and extrapolation t = 1.5 of the pair's Gaussians): 13 of 24 outputs sit below 0.5 from every shipped voice, but pairs that include `fr_female` collapse back onto it (0.81 to 0.87), and several "novel" ones score 0.25 or less against everything, which ECAPA would also give to broken audio. So the "far from every voice" criterion is met on paper and means nothing until intelligibility is measured. The conversion outputs show the same thing: median similarity to the nearest shipped voice 0.42, i.e. a `gauss` output is usually nobody in particular.
+
+Not done: `restyle.py listen` (CER of each output against the ASR transcript of its untouched source) could not run, because CrispASR is down while the GPU trains (port 8002 currently belongs to another local service). Nobody has listened yet. Verdict on C1 waits for both.
+
+### [ ] C2. Search for new speakers in transform space
+
+Parametrise a speaker as the target Gaussian (or a low-rank perturbation of one, e.g. the top 8 principal directions of the 20 voices' means and covariances), and search it with CMA-ES or random search under an ECAPA objective: far from all 20 references, stable across 3 sentences (the same new speaker every time, similarity between its own takes above 0.6), and not degenerate (F0 in a human range, the decoded audio passes a CrispASR CER check). Cross-check every keeper with a second speaker-verification model (e.g. WavLM-SV) so the search is not just fooling ECAPA.
+
+Acceptance: 5 or more candidate speakers, pairwise below 0.5 and below 0.5 from every shipped voice by both models, intelligible on the offline decode.
+
+**Result:**
+
+### [ ] C3. Does stage 0 keep the new speaker?
+
+The real test: C1 and C2 only decode codes, but in production stage 0 generates fresh codes conditioned on a prefix. Build a prefix per C2 keeper (the transformed acoustic stream over `fr_female`'s or `fr_male`'s semantic stream, 8 to 15 s), register it with `voices_tool.py add`, restart through `step.sh`, synthesize the A9 medical sentences, and measure ECAPA similarity of the generated speech to the prefix's own decode and to the 20 voices, plus CER.
+
+Acceptance: generated speech stays nearer its prefix than any shipped voice (stage 0 does not snap back to a known speaker) with CER within a few points of `fr_female`. Main risk, and the reason for a 1 in 3 prior: stage 0 may treat an off-manifold prefix as a known voice, or lose intelligibility, as the A2 embedding blends did.
+
+**Result:**
+
 ## Kill criteria and fallbacks
 
 Stop Track B and fall back if:
@@ -955,3 +1011,4 @@ Newest at the bottom. One row per working session.
 | 2026-09-14 | A7 built | Generalised the A6 machinery to named runs (`CLONING_RUN`) instead of copying it, and built the FLEURS benchmark on top: `sweep.py fleurs` fetches and caches the 332-sentence fr_fr test split, the stt pass records CER next to WER, `sweep.py stats` emits per-voice min/p25/median/mean/p75/max/stdev for both rates plus a per-sentence CSV, and both passes now carry a tqdm bar. `fleurs.sh` is the single entry point over the unchanged driver. Established that server-side prefix caching must stay off (two voices produce identical prompt_token_ids, so it would silently serve the wrong speaker) and that the ledger is the only cache that matters. Measured that whisper does not truncate at 30 s, which the 65-word sentences needed. | run it |
 | 2026-09-14 | A6 deep | Re-swept the 60 finalists at 12 sentences (21 min). 11 of 20 keeper picks changed, and a depth-2 median was off by 5.9 points on average, 48 at worst: the shallow pass was measuring luck. Fixed two scoring flaws it exposed (rank by mean excess over each sentence's own difficulty, and only let equally-deeply-measured candidates compete). The clean picks show the recipe: 18 of 20 keepers are hybrids whose semantic donor is fr_male, fr_female or de_female, all voices that read French at 0 pct themselves, so a clean reader of a language lends its articulation to any acoustic identity. | none, stage complete |
 | 2026-10-13 | A10 | Asked whether the voice verdicts were really about voices: every one of them (A5, A8, A9) had been taken at a single cfg_alpha, 1.3, and nothing had varied it. Built `cfg_sweep.sh` (160 takes: 16 voices x 10 values x one medical sentence, noise seed pinned, one flat directory) after teaching `tts.py --batch` per-row knob overrides, so the sweep is one invocation instead of 160 processes. Duration alone already showed the shape: 1.2 the only value where all 16 terminate, ~30 s rambling at 0.5 and below, and maxima of exactly 327.68 s (the token cap) at 3.0 and above, i.e. takes that never stop. The listening pass set the default to 2.0 with a usable band of 1.2-2.0, or 1.5-2.0 for hybrids, and 1.5 as the retry floor. Answer to the stage: cfg_alpha moves quality within a voice but not the roster, since both re-tested rejects improve and are still too accented to use. | v2: the voice column in the dataset repo, once the text edits are done |
+| 2026-12-04 | C1 | Track C added (Claude Code): identity through the 36 acoustic codes only, by global transforms. `restyle.py` (convert, novel, listen) built. 304 CPU conversions: only the full-covariance `gauss` map moves identity (target similarity 0.17 -> 0.34, nearest = target 42%), per-dim maps do not; outputs mostly land between voices. Intelligibility unmeasured (CrispASR down while v2.1 trains), C1 left open. | listen + ear check, then C2 |
