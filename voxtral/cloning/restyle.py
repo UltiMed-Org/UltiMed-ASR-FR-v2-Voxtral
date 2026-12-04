@@ -541,8 +541,16 @@ def novel(source: str, n_pairs: int, ts: str, n_ref: int, seed: int, out_dir: Pa
 @click.option("--api-key", default=None, envvar="CRISPASR_API_KEY", help="ASR API key (env: CRISPASR_API_KEY).")
 @click.option("--model", default=None, envvar="CRISPASR_MODEL", help="ASR model name (env: CRISPASR_MODEL).")
 @click.option("--out-dir", default=str(OUT_DIR), show_default=True, type=click.Path(path_type=Path))
-def listen(url: str, api_key: str | None, model: str | None, out_dir: Path) -> None:
+@click.option("--hyps", default=None, type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Read transcripts from this jsonl ({audio: abs path, hyp: text}) instead of calling CrispASR.")
+def listen(url: str, api_key: str | None, model: str | None, out_dir: Path, hyps: Path | None) -> None:
     """Score intelligibility of every `convert` and `novel` output with CrispASR.
+
+    `--hyps` swaps CrispASR for transcripts made elsewhere, in the format the
+    ultra ONNX repo's `scripts/drug-rules/transcribe_onnx.py` writes. That one runs
+    parakeet ultra on CPU, so intelligibility can be scored while the GPU (and
+    with it CrispASR) is busy, and it is the base model UltiMed trains from, i.e.
+    the listener whose opinion of the audio matters most.
 
     ECAPA alone cannot tell a new speaker from broken audio: noise also sits far from
     every reference. So each output is transcribed and compared, as CER, with the
@@ -553,13 +561,22 @@ def listen(url: str, api_key: str | None, model: str | None, out_dir: Path) -> N
     summary is appended to `listen.md`.
     """
     heard: dict[Path, str] = {}
+    if hyps is not None:
+        for line in hyps.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            heard[Path(row["audio"]).resolve()] = row["hyp"]
+        logger.info(f"{len(heard)} transcripts from {hyps.name}")
 
     def hear(wav: Path) -> str:
+        wav = wav.resolve()
         if wav not in heard:
+            if hyps is not None:
+                raise click.ClickException(f"{wav} has no transcript in {hyps}")
             heard[wav] = transcribe(wav, url=url, api_key=api_key, model=model, language="fr")
         return heard[wav]
 
-    lines = ["# C1 intelligibility (CrispASR CER vs the untouched source decode)", ""]
+    asr = f"`{hyps.name}`" if hyps is not None else "CrispASR"
+    lines = [f"# C1 intelligibility ({asr} CER vs the untouched source decode)", ""]
     for name in ("convert", "novel"):
         path = out_dir / f"{name}.jsonl"
         if not path.is_file():
@@ -571,8 +588,9 @@ def listen(url: str, api_key: str | None, model: str | None, out_dir: Path) -> N
             if not ref:
                 # An empty reference means the server refused or is down (transcribe
                 # logs why and returns ""), and every CER would silently become NaN.
-                raise click.ClickException(f"no transcript for the source of {r['wav']}: is CrispASR up on {url}?")
-            r["cer"] = character_error_rate(ref, hear(out_dir / r["wav"]))
+                raise click.ClickException(f"empty transcript for the source of {r['wav']}" + ("" if hyps else f": is CrispASR up on {url}?"))
+            r["hyp"] = hear(out_dir / r["wav"])
+            r["cer"] = character_error_rate(ref, r["hyp"])
             logger.info(f"{name} {r['wav']}: cer {r['cer']:.2f}")
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
         key = "method" if name == "convert" else "t"
