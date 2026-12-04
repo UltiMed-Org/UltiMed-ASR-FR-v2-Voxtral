@@ -276,9 +276,14 @@ def voice_order(embeddings: np.ndarray, same_speaker: float) -> tuple[list[int],
 
 
 def write_index(*, rows: list[dict], dest: Path, columns: list[str], settings: dict) -> None:
-    """Write index.csv and README.md describing every file in play order."""
+    """Write index.csv and README.md describing every file in play order.
+
+    The CSV also gets a `source` column (the original wav's absolute path), which
+    tools like `rate_server.py` need to join a copy back to its transcript and its
+    metadata. The README leaves it out: on a phone it is just noise.
+    """
     with (dest / "index.csv").open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=[*columns, "source"], extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -375,6 +380,7 @@ def main(
                 "rank": rank,
                 "group": group,
                 "file": name,
+                "source": str(clip["wav"]),
                 "role": role,
                 "lufs": clip["lufs"],
                 "peak_dbfs": clip["peak_dbfs"],
