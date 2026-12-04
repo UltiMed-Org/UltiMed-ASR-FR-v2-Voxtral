@@ -58,6 +58,7 @@ Usage
     ./restyle.py convert                 # C1 grid, writes cache/cloning/C1/report.md
     ./restyle.py novel                   # interpolated / extrapolated speakers
     ./restyle.py convert --sources fr_female --targets fr_male,de_male --methods gauss
+    CRISPASR_API_KEY=... ./restyle.py listen   # CER of every output vs its source decode
 
 CPU only on purpose: the GPU belongs to training while this runs.
 """
@@ -78,6 +79,7 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from decoder import SPECIAL_TOKEN_OFFSET, load_decoder, write_wav  # noqa: E402
 from voice_distance import SAME_SPEAKER, embed_wav, load_classifier  # noqa: E402
+from voice_survey import character_error_rate, transcribe  # noqa: E402
 from wav_stats import median_f0, read_wav  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -498,6 +500,8 @@ def novel(source: str, n_pairs: int, ts: str, n_ref: int, seed: int, out_dir: Pa
     pairs = [tuple(rng.sample(voices, 2)) for _ in range(n_pairs)]
     path = voice_files(source)[0]
     codes = load_quantizer_codes(path)[:MAX_FRAMES]
+    # The untouched decode is what `listen` compares every novel output against.
+    bench.render(codes, out_dir / "src" / f"{path.stem}.wav")
     src = bench.voice_stats(source)
     rows: list[dict] = []
     for a, b in pairs:
@@ -514,7 +518,7 @@ def novel(source: str, n_pairs: int, ts: str, n_ref: int, seed: int, out_dir: Pa
             wav = out_dir / "novel" / f"{a}__{b}__t{t:g}.wav"
             emb = bench.render(new, wav)
             near, near_sim = bench.nearest(emb, voices)
-            rows.append(dict(a=a, b=b, t=t, sim_a=float(emb @ bench.reference(a)),
+            rows.append(dict(a=a, b=b, t=t, utt=path.stem, sim_a=float(emb @ bench.reference(a)),
                              sim_b=float(emb @ bench.reference(b)), nearest=near, nearest_sim=near_sim,
                              f0=f0_of(wav), wav=str(wav.relative_to(out_dir))))
             r = rows[-1]
@@ -530,6 +534,55 @@ def novel(source: str, n_pairs: int, ts: str, n_ref: int, seed: int, out_dir: Pa
                      f"| {r['f0']:.0f} | {r['wav']} |")
     (out_dir / "novel.md").write_text("\n".join(lines) + "\n")
     logger.success(f"report in {out_dir / 'novel.md'}")
+
+
+@cli.command()
+@click.option("--url", default="http://localhost:8002", show_default=True, help="CrispASR base URL.")
+@click.option("--api-key", default=None, envvar="CRISPASR_API_KEY", help="ASR API key (env: CRISPASR_API_KEY).")
+@click.option("--model", default=None, envvar="CRISPASR_MODEL", help="ASR model name (env: CRISPASR_MODEL).")
+@click.option("--out-dir", default=str(OUT_DIR), show_default=True, type=click.Path(path_type=Path))
+def listen(url: str, api_key: str | None, model: str | None, out_dir: Path) -> None:
+    """Score intelligibility of every `convert` and `novel` output with CrispASR.
+
+    ECAPA alone cannot tell a new speaker from broken audio: noise also sits far from
+    every reference. So each output is transcribed and compared, as CER, with the
+    transcript of the UNTOUCHED decode of the same utterance. That reference is the
+    ASR's own reading of the source, not the minted text, so the number isolates what
+    the transform cost (0 = the transform kept every character the ASR heard before).
+    Results are written back into `convert.jsonl` / `novel.jsonl` as `cer`, and a
+    summary is appended to `listen.md`.
+    """
+    heard: dict[Path, str] = {}
+
+    def hear(wav: Path) -> str:
+        if wav not in heard:
+            heard[wav] = transcribe(wav, url=url, api_key=api_key, model=model, language="fr")
+        return heard[wav]
+
+    lines = ["# C1 intelligibility (CrispASR CER vs the untouched source decode)", ""]
+    for name in ("convert", "novel"):
+        path = out_dir / f"{name}.jsonl"
+        if not path.is_file():
+            continue
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for r in rows:
+            # Both commands render the untouched source to src/<utt>.wav.
+            ref = hear(out_dir / "src" / f"{r['utt']}.wav")
+            if not ref:
+                # An empty reference means the server refused or is down (transcribe
+                # logs why and returns ""), and every CER would silently become NaN.
+                raise click.ClickException(f"no transcript for the source of {r['wav']}: is CrispASR up on {url}?")
+            r["cer"] = character_error_rate(ref, hear(out_dir / r["wav"]))
+            logger.info(f"{name} {r['wav']}: cer {r['cer']:.2f}")
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        key = "method" if name == "convert" else "t"
+        lines += [f"## {name}", "", f"| {key} | n | median cer | cer < 0.2 |", "|---|---|---|---|"]
+        for value in dict.fromkeys(r[key] for r in rows):
+            sub = [r["cer"] for r in rows if r[key] == value]
+            lines.append(f"| {value} | {len(sub)} | {np.median(sub):.2f} | {np.mean(np.array(sub) < 0.2):.0%} |")
+        lines.append("")
+    (out_dir / "listen.md").write_text("\n".join(lines) + "\n")
+    logger.success(f"report in {out_dir / 'listen.md'}")
 
 
 if __name__ == "__main__":
