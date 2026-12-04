@@ -190,7 +190,7 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Voxtral audition</title>
 <style>
- body{font-family:system-ui,sans-serif;margin:0;padding:12px;max-width:640px;margin:auto;background:#111;color:#eee}
+ body{font-family:system-ui,sans-serif;margin:0;padding:12px;max-width:640px;margin:auto;background:#111;color:#eee;padding-bottom:90px}
  h1{font-size:1.05em;margin:.2em 0} .meta{color:#aaa;font-size:.85em}
  .badge{display:inline-block;padding:2px 8px;border-radius:10px;background:#333;margin:2px 4px 2px 0;font-size:.85em}
  .warn{background:#a55a00} .bad{background:#8a1c1c}
@@ -198,8 +198,12 @@ PAGE = r"""<!doctype html>
  button{font-size:1em;padding:10px 12px;margin:3px 3px 3px 0;border-radius:8px;border:1px solid #555;background:#222;color:#eee}
  button.on{background:#2b6cb0;border-color:#2b6cb0} button.cmp{background:#2d3a2d}
  fieldset{border:1px solid #333;border-radius:8px;margin:10px 0;padding:6px 8px} legend{color:#9cf}
- textarea{width:100%;box-sizing:border-box;font-size:1em;background:#222;color:#eee;border:1px solid #555;border-radius:8px}
- .nav{position:sticky;bottom:0;background:#111;padding:8px 0;display:flex;gap:6px} .nav button{flex:1}
+ textarea{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:10px;min-height:6em;resize:vertical;font:inherit;font-size:16px;line-height:1.4;background:#222;color:#eee;border:1px solid #555;border-radius:8px}
+ textarea:focus{outline:none;border-color:#2b6cb0}
+ .row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+ .row label{font-size:.9em;color:#ccc;display:flex;align-items:center;gap:6px} .row input{width:20px;height:20px}
+ .nav{position:fixed;left:0;right:0;bottom:0;background:#111;padding:8px 12px;display:flex;gap:6px;max-width:640px;margin:auto;box-sizing:border-box;border-top:1px solid #333}
+ .nav button{flex:1;white-space:nowrap;padding:12px 6px;margin:0}
  .text{background:#1c1c1c;border-radius:8px;padding:8px;margin:6px 0} .hidden{display:none}
  .progress{height:6px;background:#333;border-radius:3px} .progress div{height:6px;background:#2b6cb0;border-radius:3px}
  #saved{color:#6c6;font-size:.85em}
@@ -208,7 +212,7 @@ PAGE = r"""<!doctype html>
 <div class="meta" id="count"></div>
 <h1 id="title"></h1>
 <div id="badges"></div>
-<div class="meta">Now playing: <b id="playing">this clip</b></div>
+<div class="row"><div class="meta">Now playing: <b id="playing">this clip</b></div><label><input type="checkbox" id="autoplay"> Autoplay on next</label></div>
 <audio id="player" controls preload="auto"></audio>
 <div id="compare"></div>
 <button id="showtext">Show text</button>
@@ -216,10 +220,10 @@ PAGE = r"""<!doctype html>
 <div id="questions"></div>
 <fieldset><legend>Flag / note</legend>
  <button id="flag">🚩 Flag this clip</button>
- <textarea id="note" rows="2" placeholder="Anything worth telling (free text)"></textarea>
+ <textarea id="note" rows="4" placeholder="Anything worth telling (free text)"></textarea>
 </fieldset>
 <span id="saved"></span>
-<div class="nav"><button id="prev">◀ Prev</button><button id="nextun">Next unrated</button><button id="next">Next ▶</button></div>
+<div class="nav"><button id="prev">◀ Prev</button><button id="nextun">Unrated ▶▶</button><button id="next">Next ▶</button></div>
 <script>
 const Q = [
  {id:"intel", label:"Intelligibility", opts:["Every word clear","A few words lost","Mostly lost","Unintelligible","Can't judge (language)"]},
@@ -253,7 +257,7 @@ function show(){
   const g=it.gain_db; b+=`<span class="badge ${g>12?"warn":""}">gain ${g>=0?"+":""}${g.toFixed(1)} dB (was ${it.lufs.toFixed(0)} LUFS)</span>`;
   if(it.capped) b+=`<span class="badge">capped, plays quieter</span>`;
   $("badges").innerHTML=b;
-  play(it.file, "this clip");
+  play(it.file, "this clip", $("autoplay").checked);
   $("compare").innerHTML=""; for(const c of it.compare){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ "+c.label; x.onclick=()=>play(c.file, c.label); $("compare").appendChild(x);}
   if(it.compare.length){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ back to this clip"; x.onclick=()=>play(it.file, "this clip"); $("compare").appendChild(x);}
   $("text").classList.add("hidden"); $("showtext").textContent="Show text";
@@ -279,7 +283,12 @@ function show(){
   $("flag").className=r.flag?"on":""; $("note").value=r.note||""; $("saved").textContent=""; bar();
 }
 // One place switches the player, so the "Now playing" label can never disagree with the audio.
-function play(file, label){$("player").src="audio/"+encodeURIComponent(file); $("playing").textContent=label; $("player").play().catch(()=>{});}
+function play(file, label, start=true){$("player").src="audio/"+encodeURIComponent(file); $("playing").textContent=label; if(start) $("player").play().catch(()=>{});}
+// Autoplay choice is remembered per device (localStorage), default on. Compare buttons always play: tapping one means "play this".
+$("autoplay").checked = localStorage.getItem("autoplay") !== "0";
+$("autoplay").onchange=()=>localStorage.setItem("autoplay", $("autoplay").checked ? "1" : "0");
+// When the phone keyboard opens, bring the note above it instead of leaving it under the nav bar.
+$("note").addEventListener("focus",()=>setTimeout(()=>$("note").scrollIntoView({block:"center",behavior:"smooth"}),300));
 function esc(s){return s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
 $("showtext").onclick=()=>{const h=$("text").classList.toggle("hidden"); $("showtext").textContent=h?"Show text":"Hide text";};
 $("flag").onclick=()=>{const r=cur(); r.flag=!r.flag; $("flag").className=r.flag?"on":""; save();};
