@@ -2,8 +2,8 @@
 # Qualify Voxtral voices for one language on ~120 s takes, so only a short list ever
 # reaches human ears. Written with Claude Code (plan Track D).
 #
-#   ./voxtral/cloning/longform.sh fr screen    # every candidate, 1 passage
-#   ./voxtral/cloning/longform.sh fr confirm   # screen survivors, 3 passages
+#   ./voxtral/cloning/longform.sh fr screen    # every candidate, 3 passages
+#   ./voxtral/cloning/longform.sh fr confirm   # screen survivors, 6 passages
 #   ./voxtral/cloning/longform.sh fr stress    # best 12, 13 passages
 #   ./voxtral/cloning/longform.sh fr listen    # best 8, head + tail excerpts to the phone
 #   ./voxtral/cloning/longform.sh fr all       # screen, confirm, stress, listen in a row,
@@ -18,15 +18,23 @@
 # the first and last 20 s) and a pass/fail, so the funnel below is fully automatic:
 #
 #   screen   every candidate of the language (hybrids + mixes whose acoustic donor speaks
-#            it, plus the shipped voices as controls), passage p01        -> screen_pass.txt
-#   confirm  survivors on p01..p03, all three must pass                    -> confirm_pass.txt
-#   stress   best 12 by mean WER (at most 3 per acoustic donor, so one good identity
-#            cannot fill the list), p01..p13 = about 26 min of audio each -> listen_voices.txt
+#            it, plus the shipped voices as controls), p01..p03, at most 1 failed take
+#                                                                          -> screen_pass.txt
+#   confirm  survivors on p01..p06, at most 1 failed take in all six      -> confirm_pass.txt
+#   stress   best 12 (fewest failures, then median WER; at most 3 per acoustic donor, so
+#            one good identity cannot fill the list), p01..p13 = about 26 min of audio
+#            each, at most 2 failed takes in 13                          -> listen_voices.txt
 #            (best 8, at most 2 per donor)
 #   listen   the first and last 25 s of p01 for each of those 8, in the drop box
 #
+# Several takes at every step, and a failure tolerated, because Voxtral's failures are
+# partly luck of the draw: fr_male, a shipped voice that reads fine, once died at a 1-take
+# screen on a single runaway (WER 176, truncated). A voice that fails 1 take in 3 gets to
+# prove itself on 3 more; one that fails 2 in 3 does not. The takes are different passages
+# rather than reseeds of one, so a passage that is hard for everyone cannot sink a voice.
+#
 # Each step reuses the previous step's takes: the ledger is shared (one run per language,
-# LONG_<lang>) and driver.sh skips takes already done, so confirm only pays for p02/p03.
+# LONG_<lang>) and driver.sh skips takes already done, so confirm only pays for p04..p06.
 #
 # Generation is single-shot on purpose (MAX_ATTEMPTS=1, junk gate off): a voice that needs
 # a reroll to get through a passage is exactly what this test must catch, whereas a
@@ -128,26 +136,43 @@ need_voices() {
     fi
 }
 
+# Depth (passages per voice) and the selection rule of each step. One place, because the
+# rule is also stamped as the first line of each step's output list (`select --header`),
+# and `all` redoes a step whose list carries another stamp, e.g. a list made under an
+# older, stricter rule. Takes already in the ledger are reused either way.
+SCREEN_DEPTH=3
+CONFIRM_DEPTH=6
+STRESS_DEPTH=13
+SCREEN_RULE=(--min-takes "${SCREEN_DEPTH}" --max-failures 1)
+CONFIRM_RULE=(--min-takes "${CONFIRM_DEPTH}" --max-failures 1)
+STRESS_IN_RULE=(--min-takes "${CONFIRM_DEPTH}" --max-failures 1 --top 12 --per-identity 3)
+STRESS_RULE=(--min-takes "${STRESS_DEPTH}" --max-failures 2 --top 8 --per-identity 2)
+
+# select_to <out list> <rule...>: run `select` and stamp the list with the rule.
+select_to() {
+    local out="$1"; shift
+    "${QC[@]}" select --run "${RUN}" --pool "${POOL}" "$@" --header "rule: $*" \
+        --out "${STAGE_DIR}/${out}"
+}
+
 step_screen() {
     "${QC[@]}" candidates --lang "${LANG_CODE}" --pool "${POOL}" --out "${STAGE_DIR}/candidates.txt"
     need_voices "${STAGE_DIR}/candidates.txt"
-    synthesize "${STAGE_DIR}/candidates.txt" 1
-    "${QC[@]}" select --run "${RUN}" --pool "${POOL}" --min-takes 1 --out "${STAGE_DIR}/screen_pass.txt"
+    synthesize "${STAGE_DIR}/candidates.txt" "${SCREEN_DEPTH}"
+    select_to screen_pass.txt "${SCREEN_RULE[@]}"
 }
 
 step_confirm() {
     need_voices "${STAGE_DIR}/screen_pass.txt"
-    synthesize "${STAGE_DIR}/screen_pass.txt" 3
-    "${QC[@]}" select --run "${RUN}" --pool "${POOL}" --min-takes 3 --out "${STAGE_DIR}/confirm_pass.txt"
+    synthesize "${STAGE_DIR}/screen_pass.txt" "${CONFIRM_DEPTH}"
+    select_to confirm_pass.txt "${CONFIRM_RULE[@]}"
 }
 
 step_stress() {
     need_voices "${STAGE_DIR}/confirm_pass.txt"
-    "${QC[@]}" select --run "${RUN}" --pool "${POOL}" --min-takes 3 --top 12 --per-identity 3 \
-        --out "${STAGE_DIR}/stress_voices.txt"
-    synthesize "${STAGE_DIR}/stress_voices.txt" 13
-    "${QC[@]}" select --run "${RUN}" --pool "${POOL}" --min-takes 13 --top 8 --per-identity 2 \
-        --out "${STAGE_DIR}/listen_voices.txt"
+    select_to stress_voices.txt "${STRESS_IN_RULE[@]}"
+    synthesize "${STAGE_DIR}/stress_voices.txt" "${STRESS_DEPTH}"
+    select_to listen_voices.txt "${STRESS_RULE[@]}"
 }
 
 step_listen() {
@@ -166,15 +191,23 @@ case "${STEP}" in
     confirm) step_confirm ;;
     stress)  step_stress ;;
     listen)  step_listen ;;
-    # `all` resumes: a step whose output list already exists is skipped, so a batch over
-    # every language (longform_all.sh) can be rerun after a crash or a manual step without
-    # paying the container swaps again. Explicit steps always run. Delete the list (e.g.
-    # screen_pass.txt) to redo a step; listen is CPU-only and always reruns.
+    # `all` resumes: a step whose output list exists AND carries the current rule stamp is
+    # skipped, so a batch over every language (longform_all.sh) can be rerun after a crash
+    # or a manual step without paying the container swaps again, while a list made under
+    # another rule is redone. Explicit steps always run. Delete the list (e.g.
+    # screen_pass.txt) to force a step; listen is CPU-only and always reruns.
     all)
-        done_or() { if [[ -e "${STAGE_DIR}/$1" ]]; then echo "== ${RUN}: $1 exists, skipping"; else "$2"; fi; }
-        done_or screen_pass.txt step_screen
-        done_or confirm_pass.txt step_confirm
-        done_or listen_voices.txt step_stress
+        done_or() {
+            local list="${STAGE_DIR}/$1" stamp="# rule: $3"
+            if [[ -e "${list}" && "$(head -n 1 "${list}")" == "${stamp}" ]]; then
+                echo "== ${RUN}: $1 is up to date, skipping"
+            else
+                "$2"
+            fi
+        }
+        done_or screen_pass.txt step_screen "${SCREEN_RULE[*]}"
+        done_or confirm_pass.txt step_confirm "${CONFIRM_RULE[*]}"
+        done_or listen_voices.txt step_stress "${STRESS_RULE[*]}"
         step_listen ;;
     *) usage ;;
 esac

@@ -25,8 +25,9 @@ candidates  The voices worth trying for one language: the shipped native voices,
             stability) is native, and the x_ mixes whose heaviest parent is native.
 score       One row of metrics per take, written to `<run>/longform_qc.jsonl`, plus a
             per-voice table in `<run>/longform_qc.md`.
-select      The voices that passed every take so far, ranked, optionally capped per
-            acoustic donor, written as the next step's ONLY_FILE.
+select      The voices with at most N failed takes so far (0 by default), ranked by
+            failures then median WER, optionally capped per acoustic donor, written as
+            the next step's ONLY_FILE.
 listen      Head and tail excerpts of the selected voices, handed to `phone_drop.py`
             (loudness-matched, CAM++-ordered) for the phone.
 
@@ -494,34 +495,85 @@ def read_scores(run: str) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def rank_voices(rows: list[dict], *, min_takes: int, max_failures: int) -> list[str]:
+    """Order the voices that qualify, most reliable first.
+
+    A voice qualifies with at least `min_takes` scored takes of which at most
+    `max_failures` failed. Requiring every take to pass made one unlucky draw fatal:
+    fr_male, a shipped voice that reads fine, was dropped at the 1-take screen by a single
+    runaway (WER 176, truncated). With several takes per step a voice that fails 1 of 3
+    goes on and has to prove itself again, while one that fails 2 of 3 does not.
+
+    Ranking is by failure count first, then by MEDIAN WER over all takes: the median,
+    because a failed take's WER can be over 100 pct and would bury an otherwise excellent
+    voice under a mean, and the failures are already counted by the first key.
+
+    >>> rows = [{"voice": "a", "wer": 0.05, "failed": False}, {"voice": "a", "wer": 1.7, "failed": True},
+    ...         {"voice": "a", "wer": 0.04, "failed": False}, {"voice": "b", "wer": 0.09, "failed": False},
+    ...         {"voice": "b", "wer": 0.08, "failed": False}, {"voice": "b", "wer": 0.10, "failed": False},
+    ...         {"voice": "c", "wer": 0.02, "failed": False}]
+    >>> rank_voices(rows, min_takes=3, max_failures=1)
+    ['b', 'a']
+    >>> rank_voices(rows, min_takes=3, max_failures=0)
+    ['b']
+
+    Parameters
+    ----------
+    rows : list of dict
+        Per-take rows from `score` (keys `voice`, `wer`, `failed`).
+    min_takes : int
+        Takes a voice must have been scored on; fewer means it was not run deep enough
+        yet (`c` above), which is not the same as passing.
+    max_failures : int
+        Failed takes tolerated.
+
+    Returns
+    -------
+    list of str
+        Qualifying voices, best first.
+    """
+    per_voice: dict[str, list[dict]] = {}
+    for row in rows:
+        per_voice.setdefault(row["voice"], []).append(row)
+    ranked = []
+    for voice, takes in per_voice.items():
+        failures = sum(bool(take["failed"]) for take in takes)
+        if len(takes) >= min_takes and failures <= max_failures:
+            ranked.append((failures, statistics.median(take["wer"] for take in takes), voice))
+    return [voice for _, _, voice in sorted(ranked)]
+
+
 @cli.command("select")
 @click.option("--run", required=True)
 @click.option("--pool", default="GRID", show_default=True)
 @click.option("--min-takes", default=1, show_default=True,
-              help="Takes a voice must have been scored on (and passed) to be selected.")
+              help="Takes a voice must have been scored on to be selected.")
+@click.option("--max-failures", default=0, show_default=True,
+              help="Failed takes a selected voice may have (0 = every take must pass).")
 @click.option("--top", default=0, show_default=True, help="Keep only the N best (0 = all).")
 @click.option("--per-identity", default=0, show_default=True,
               help="At most N voices per acoustic donor (0 = no cap).")
+@click.option("--header", default="", help="A comment line written first in --out (without the '#').")
 @click.option("--out", required=True, type=click.Path(dir_okay=False, path_type=Path))
-def cmd_select(run: str, pool: str, min_takes: int, top: int, per_identity: int, out: Path) -> None:
-    """Write the voices that passed every scored take, best mean WER first.
+def cmd_select(run: str, pool: str, min_takes: int, max_failures: int, top: int,
+               per_identity: int, header: str, out: Path) -> None:
+    """Write the voices that qualify (see `rank_voices`), most reliable first.
 
     The identity cap is what keeps the short list diverse: without it the top 12 German
     voices could be eight variants of de_female with different articulation donors, which
     is one voice to a listener and to a dataset.
+
+    `--header` lets longform.sh stamp the list with the rule that produced it, so a rerun
+    can tell a list made under an older rule (e.g. 1 take, no failure allowed) from a
+    current one and redo the step. Readers skip `#` lines (sweep.restrict, longform.sh).
     """
     os.environ["CLONING_POOL"] = pool
     sweep = sweep_for(run)
     pool_entries = sweep.load_pool()
-    per_voice: dict[str, list[dict]] = {}
-    for row in read_scores(run):
-        per_voice.setdefault(row["voice"], []).append(row)
-    passed = sorted((statistics.mean(r["wer"] for r in rows), voice)
-                    for voice, rows in per_voice.items()
-                    if len(rows) >= min_takes and not any(r["failed"] for r in rows))
+    rows = read_scores(run)
     chosen: list[str] = []
     identities: Counter = Counter()
-    for _, voice in passed:
+    for voice in rank_voices(rows, min_takes=min_takes, max_failures=max_failures):
         identity = acoustic_donor(pool_entries.get(voice), voice)
         if per_identity and identities[identity] >= per_identity:
             continue
@@ -529,8 +581,9 @@ def cmd_select(run: str, pool: str, min_takes: int, top: int, per_identity: int,
         chosen.append(voice)
         if top and len(chosen) == top:
             break
-    out.write_text("".join(f"{voice}\n" for voice in chosen))
-    logger.success(f"{len(chosen)} of {len(per_voice)} voices selected -> {out}")
+    lines = ([f"# {header}"] if header else []) + chosen
+    out.write_text("".join(f"{line}\n" for line in lines))
+    logger.success(f"{len(chosen)} of {len({r['voice'] for r in rows})} voices selected -> {out}")
 
 
 @cli.command("listen")
@@ -557,7 +610,9 @@ def cmd_listen(run: str, voice_file: Path, sid: str, excerpt: float, dest: Path)
     work = sweep.STAGE_DIR / "listen_excerpts"
     work.mkdir(exist_ok=True)
     meta = []
-    for voice in [line.strip() for line in voice_file.read_text().splitlines() if line.strip()]:
+    # `#` lines are the rule stamp `select --header` writes, not voices.
+    for voice in [line.strip() for line in voice_file.read_text().splitlines()
+                  if line.strip() and not line.startswith("#")]:
         row = state.get((voice, sid))
         if not row or not row.get("wav"):
             logger.warning(f"{voice}: no {sid} take, skipped")
