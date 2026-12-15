@@ -979,6 +979,48 @@ Acceptance: generated speech stays nearer its prefix than any shipped voice (sta
 
 **Result:**
 
+## Track D: at least 4 production voices per language, qualified on 120 s takes
+
+Goal (user, 2026-12-15): publish this repo ready to generate dataset audio in every language Voxtral speaks (en, fr, de, es, it, nl, pt, ar, hi), with at least 4 voices per language that sound natural, are high quality and stay stable over long generations. The user's listening time is the scarce resource, GPU and CPU time are not, so machines reject everything they can and the user only hears a short list per language.
+
+Why 120 s takes: every failure seen so far is a long-take failure. h_frm_chf passed the A8 grid and A9 audition on short sentences and still derailed on 14 of 180 production clips (dropped 2026-10-15); A10 showed takes at the edge of the cfg band ramble or never stop; the PROBE run showed a loop running to the token ceiling. A 120 s take gives a degenerate voice many chances to fail at once, and the failure modes are mechanically visible: a loop repeats words that are not in the text, gibberish makes the transcript stop matching, a drift changes the speaker embedding between the start and the end, a collapse shows in the codes.
+
+Candidates per language, all already registered on the server (no new voices are minted): the shipped voices of that language, the hybrids `h_<sem>_<ac>` whose SEMANTIC donor is a native of that language (A7: the semantic half decides how well a language is read, the acoustic half decides who it is), and the sparse `x_` mixes whose heaviest parent is a native. For example de: `de_female`, `de_male`, `h_def_*` and `h_dem_*` (2 x 19 = 38), plus `x_def_*` / `x_dem_*`. English has 5 native donors (neutral_*, casual_*, cheerful_female), so about 100 candidates; Arabic has 1 (ar_male), so about 20. French re-qualifies its 9 production voices plus the 31,331-row A8 grid's next best, since the roster was chosen on short sentences.
+
+Texts: passages of about 120 s built by `sweep.py passages`, concatenating shuffled FLEURS test sentences of the language until the estimated duration is reached (chars / chars-per-second, 15 by default). One passage per take, the same passage and noise seed for every voice of a language, so takes differ only by the voice. For French the medical corpus (`corpus_medical_fr.txt`) also feeds passages, since UltiMed is the user of this.
+
+Funnel, one driver run per step (`voxtral/cloning/longform.sh LANG STEP`), `MAX_ATTEMPTS=1` because first-attempt failure rates are what is being measured, junk gate off (it needs 12 takes per voice to judge):
+
+1. `screen`: every candidate reads passage 1. QC rejects the obviously broken (most of the pool, if the A8 French grid is a guide).
+2. `confirm`: survivors read passages 2 and 3. A voice must pass all 3.
+3. `stress`: the best 12 per language (by QC score, at most 3 per acoustic donor so the list stays diverse) read 10 more passages, so a 1-in-10 failure rate like h_frm_chf's has a fair chance to show (13 takes: 75% chance of catching at least one failure at 10%).
+4. `listen`: the best 8 per language go to the drop box as head 25 s + tail 25 s excerpts, loudness matched and ordered by CAM++ (`phone_drop.py`), for the user to keep 4 or more. Languages the user cannot judge (ar, hi, nl, pt) ship as "machine-verified only".
+
+Automated gates per take (`voxtral/cloning/longform_qc.py`), all thresholds first guesses to calibrate on the screen step, raw numbers kept so a re-decision costs no GPU:
+
+- Truncation: the take hit the token ceiling (a passage that needs 300 s is a runaway).
+- Whole-take WER (whisper judge, in the language).
+- Positional WER: the transcript is aligned to the reference word by word (jiwer), errors are counted in windows of 40 reference words, and the worst window and the head-vs-tail difference are kept. A take that degrades after 60 s shows here even when its overall WER looks fine.
+- Loop signals: the longest run of inserted words, and the share of transcript 4-grams repeated 3 or more times beyond what the reference repeats.
+- Speaker drift: CAM++ cosine between the first 20 s and the last 20 s of the take.
+- Code collapse, when the take's stage-0 codes were dumped (`DUMP_CODES=1`): `code_loops.inspect_dump` verdicts from the UltiMed scripts repo.
+
+Acceptance: 4 or more voices per language pass every gate on all 13 takes and are kept by ear (or machine-verified only, for languages the user does not speak), and the per-language roster files `voxtral/cloning/voices_<lang>_production.txt` exist.
+
+Cost estimate: about 550 candidates x 120 s for the screen, then about 3 x 120 s per survivor and 10 x 120 s for 12 voices per language, about 70 h of audio, at A7's 3.75 s of audio per GPU second about 20 h of GPU plus the whisper passes.
+
+TODO before publishing: check the licence terms of the Voxtral voice embeddings and whether derived voices (hybrids, mixes) may be redistributed.
+
+### [ ] D1. Tooling and the screen step for one language
+
+Build `sweep.py passages`, `--dump-codes` in `sweep.py tts`, `longform_qc.py`, `longform.sh`; run `screen` on one language and calibrate the thresholds by listening to a handful of takes the gates call good and bad.
+
+**Result:**
+
+### [ ] D2. Every language through confirm, stress and listen
+
+**Result:**
+
 ## Kill criteria and fallbacks
 
 Stop Track B and fall back if:
