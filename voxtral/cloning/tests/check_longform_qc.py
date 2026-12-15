@@ -16,6 +16,9 @@ case is a transcript a 120 s take could produce, built from one 200-word passage
 - gibberish tail: the last 40 words replaced by unrelated words, must trip the window
   gate while the whole-take WER (20 pct) sits right at its own gate;
 - stall: 30 words in the middle never said, must trip the error run too.
+
+Last, phone_drop.py (whose CAM++ helpers longform_qc imports) must import with
+longform_qc's own dependency list; that part runs `uv` and needs its cache or network.
 """
 import doctest
 import sys
@@ -54,4 +57,17 @@ assert "max_bad_run" in failed(" ".join(stall)), failed(" ".join(stall))
 truncated = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
                                    seconds=327.68, budget_seconds=327.68)
 assert longform_qc.gate(truncated) == ["truncated"]
+
+# longform_qc imports phone_drop's CAM++ helpers inside its own PEP 723 env, so phone_drop
+# must import with longform_qc's dependency list alone. It once imported pyloudnorm at the
+# top and `longform.sh fr screen` died after the whole tts + stt pass. Import it for real in
+# that env (uv builds it from the header, cached after the first run).
+import re  # noqa: E402
+import subprocess  # noqa: E402
+
+header = (HERE := Path(longform_qc.__file__).resolve().parent / "longform_qc.py").read_text()
+deps = re.findall(r'"([^"]+)"', re.search(r"# dependencies = \[(.*)\]", header).group(1))
+probe = f"import sys; sys.path.insert(0, {str(HERE.parent)!r}); import phone_drop"
+subprocess.run(["uv", "run", "--no-project", "--isolated", *[a for d in deps for a in ("--with", d)],
+                "python", "-I", "-c", probe], check=True)
 print("longform_qc checks passed")

@@ -80,7 +80,6 @@ from pathlib import Path
 
 import click
 import numpy as np
-import pyloudnorm
 import soundfile
 from loguru import logger
 from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
@@ -182,6 +181,10 @@ def level_plan(samples: np.ndarray, rate: int, target: float, ceiling: float) ->
     dict
         lufs (original), peak_dbfs (original), gain_db, capped (bool).
     """
+    # Imported here, not at the top, because longform_qc.py imports this module for
+    # its CAM++ helpers in its own uv env, which has no reason to carry pyloudnorm.
+    import pyloudnorm
+
     lufs = pyloudnorm.Meter(rate).integrated_loudness(samples)
     peak = db(float(np.abs(samples).max()))
     if not np.isfinite(lufs):
