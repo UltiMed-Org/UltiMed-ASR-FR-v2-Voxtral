@@ -6,7 +6,9 @@
 #   ./voxtral/cloning/longform.sh fr confirm   # screen survivors, 3 passages
 #   ./voxtral/cloning/longform.sh fr stress    # best 12, 13 passages
 #   ./voxtral/cloning/longform.sh fr listen    # best 8, head + tail excerpts to the phone
-#   ./voxtral/cloning/longform.sh fr all       # screen, confirm, stress, listen in a row
+#   ./voxtral/cloning/longform.sh fr all       # screen, confirm, stress, listen in a row,
+#                                              # skipping steps already done
+#   ./voxtral/cloning/longform_all.sh          # `all` for every language, then free the GPU
 #
 # Why 120 s: Voxtral's failure mode is not a bad sentence, it is a take that starts fine
 # and then loops syllables, drifts into gibberish, stalls or changes voice after a minute.
@@ -164,6 +166,15 @@ case "${STEP}" in
     confirm) step_confirm ;;
     stress)  step_stress ;;
     listen)  step_listen ;;
-    all)     step_screen; step_confirm; step_stress; step_listen ;;
+    # `all` resumes: a step whose output list already exists is skipped, so a batch over
+    # every language (longform_all.sh) can be rerun after a crash or a manual step without
+    # paying the container swaps again. Explicit steps always run. Delete the list (e.g.
+    # screen_pass.txt) to redo a step; listen is CPU-only and always reruns.
+    all)
+        done_or() { if [[ -e "${STAGE_DIR}/$1" ]]; then echo "== ${RUN}: $1 exists, skipping"; else "$2"; fi; }
+        done_or screen_pass.txt step_screen
+        done_or confirm_pass.txt step_confirm
+        done_or listen_voices.txt step_stress
+        step_listen ;;
     *) usage ;;
 esac
