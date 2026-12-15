@@ -31,7 +31,11 @@ Two moving parts:
      each is still mutex-serialized, one request at a time). Scale live with
      `docker compose up -d --scale crispasr=N crispasr-lb`; config in `./Caddyfile`.
    - `crispasr-lb` (`caddy:2-alpine`) on host **:8002**: the ASR load balancer above.
-     Clients (`asr.py`, any OpenAI client) hit :8002 unchanged; it discovers the
+     The host port is `${CRISPASR_ASR_PORT:-8002}`, set in `./.env` (8012 on the dev
+     machine, where another service owns 127.0.0.1:8002). `asr.py` reads the same var
+     (shell, then `.env`) into `DEFAULT_URL`, and the cloning scripts take their `--url`
+     default from it via `voice_survey.ASR_URL`, so moving the port is one `.env` line.
+     Clients (`asr.py`, any OpenAI client) hit that port unchanged; it discovers the
      `crispasr` replicas via Docker DNS (`dynamic a`, so `--scale` needs no LB edit).
    - `crispasr-tts` (TTS) on host **:8003**: active backend switches often as models
      get tested (the compose comments mark ACTIVE vs ALT; currently

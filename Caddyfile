@@ -1,6 +1,6 @@
 # CrispASR ASR load balancer (fronts the replicated `crispasr` compose service).
 #
-# Host :8002 -> N crispasr replicas on :8080. Clients (asr.py, any OpenAI
+# Host :8002 (CRISPASR_ASR_PORT in .env; the container side stays 8002) -> N crispasr replicas on :8080. Clients (asr.py, any OpenAI
 # transcription client) keep hitting :8002 exactly as before; they never see the
 # replicas. Managed by the `crispasr-lb` service in docker-compose.yml.
 #

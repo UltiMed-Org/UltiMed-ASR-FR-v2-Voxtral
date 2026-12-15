@@ -5,8 +5,8 @@
 # ///
 """Query the crispasr (ASR) OpenAI-compatible server to transcribe audio.
 
-The container exposes `POST /v1/audio/transcriptions` on host port 8002 (see
-docker-compose.yml), a drop-in replacement for the OpenAI Whisper API. Run
+The container exposes `POST /v1/audio/transcriptions` on host port 8002 by default
+(`CRISPASR_ASR_PORT`, see asr_port() and docker-compose.yml), a drop-in replacement for the OpenAI Whisper API. Run
 `asr.py --check` to confirm the server is alive and the model loaded.
 
 This is the transcription counterpart to tts.py: it stays deliberately general
@@ -38,7 +38,36 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_URL = "http://127.0.0.1:8002"
+
+
+def asr_port() -> str:
+    """Host port of the ASR load balancer, resolved the way docker compose resolves it.
+
+    docker-compose.yml publishes the balancer on `${CRISPASR_ASR_PORT:-8002}`, and
+    compose fills that from the shell first, then from the `.env` next to the compose
+    file. Reading the same two places here, in the same order, keeps one source of truth:
+    moving the port (because another service on the machine already owns 8002) is a
+    one-line `.env` edit that the server and every client (this script, and the cloning
+    scripts that import DEFAULT_URL) pick up together.
+
+    Returns
+    -------
+    str
+        The port, as text; "8002" when it is set nowhere.
+    """
+    if os.environ.get("CRISPASR_ASR_PORT"):
+        return os.environ["CRISPASR_ASR_PORT"]
+    env_file = Path(__file__).resolve().parent / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.strip().partition("=")
+            # Commented-out lines start with "#", so their key never matches.
+            if sep and key.strip() == "CRISPASR_ASR_PORT" and value.strip():
+                return value.strip().strip("\"'")
+    return "8002"
+
+
+DEFAULT_URL = f"http://127.0.0.1:{asr_port()}"
 # Bundled clip used by --check to prove the model actually transcribes, not just
 # that /health answers. Any file under asr_audio_test_files/ works; jfk.mp3 is
 # the canonical short English sample.

@@ -98,7 +98,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import tts  # noqa: E402 (needs REPO_ROOT on the path first)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from voice_survey import character_error_rate, transcribe, word_error_rate  # noqa: E402
+from voice_survey import ASR_URL, character_error_rate, transcribe, word_error_rate  # noqa: E402
 from wav_stats import median_f0, read_wav, wav_seconds  # noqa: E402
 
 # A run is one (voice set, sentence set) pair with its own sentences, wavs, ledger and
@@ -1550,7 +1550,7 @@ def cmd_tts(depth: int, url: str, concurrency: int, timeout: float, noise_seed: 
 
 @cli.command("stt")
 @click.option("--sentences", "depth", default=2, show_default=True, help="Sentences per voice this pass.")
-@click.option("--url", default="http://localhost:8002", show_default=True, help="ASR base URL.")
+@click.option("--url", default=ASR_URL, show_default=True, help="ASR base URL.")
 @click.option("--api-key", default=None, envvar="CRISPASR_API_KEY", help="ASR API key (env: CRISPASR_API_KEY).")
 @click.option("--model", default=None, envvar="CRISPASR_MODEL", help="ASR model name (env: CRISPASR_MODEL).")
 @click.option("--language", default="fr", show_default=True, help="Language hint.")

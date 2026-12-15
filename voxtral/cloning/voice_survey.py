@@ -46,6 +46,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wav_stats import median_f0, read_wav  # noqa: E402 - sys.path must be set first
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The repo root holds asr.py, which owns the ASR port (CRISPASR_ASR_PORT, shell then
+# .env, the same lookup docker compose does). ASR_URL is re-exported from here so
+# sweep.py and restyle.py, which already import this module, take their --url default
+# from the one place that knows where crispasr-lb listens.
+sys.path.insert(0, str(REPO_ROOT))
+from asr import DEFAULT_URL as ASR_URL  # noqa: E402 - sys.path must be set first
 # Anything above this word error rate is garbled rather than merely accented. A2 heard
 # es_male mangle numbers while staying recognisably speech, which lands around here.
 ASR_ROUTE = "/v1/audio/transcriptions"
@@ -327,7 +333,7 @@ def transcribe(wav: Path, *, url: str, api_key: str | None, model: str | None,
 @click.option("--wav-dir", type=click.Path(exists=True, file_okay=False, path_type=Path),
               required=True, help="Directory of takes, one wav per voice.")
 @click.option("--text", "reference", required=True, help="The text every take was asked to read.")
-@click.option("--url", default="http://localhost:8002", show_default=True,
+@click.option("--url", default=ASR_URL, show_default=True,
               help="ASR base URL (the /v1/audio/transcriptions route is appended).")
 @click.option("--api-key", default=None, envvar="CRISPASR_API_KEY",
               help="ASR API key (env: CRISPASR_API_KEY).")

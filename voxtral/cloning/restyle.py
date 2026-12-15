@@ -79,7 +79,7 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from decoder import SPECIAL_TOKEN_OFFSET, load_decoder, write_wav  # noqa: E402
 from voice_distance import SAME_SPEAKER, embed_wav, load_classifier  # noqa: E402
-from voice_survey import character_error_rate, transcribe  # noqa: E402
+from voice_survey import ASR_URL, character_error_rate, transcribe  # noqa: E402
 from wav_stats import median_f0, read_wav  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -537,7 +537,7 @@ def novel(source: str, n_pairs: int, ts: str, n_ref: int, seed: int, out_dir: Pa
 
 
 @cli.command()
-@click.option("--url", default="http://localhost:8002", show_default=True, help="CrispASR base URL.")
+@click.option("--url", default=ASR_URL, show_default=True, help="CrispASR base URL.")
 @click.option("--api-key", default=None, envvar="CRISPASR_API_KEY", help="ASR API key (env: CRISPASR_API_KEY).")
 @click.option("--model", default=None, envvar="CRISPASR_MODEL", help="ASR model name (env: CRISPASR_MODEL).")
 @click.option("--out-dir", default=str(OUT_DIR), show_default=True, type=click.Path(path_type=Path))
