@@ -1,0 +1,57 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["click", "loguru", "tqdm", "numpy"]
+# ///
+"""Check that longform_qc.py flags the failures it exists for, on made-up transcripts.
+
+Run it directly: `uv run voxtral/cloning/tests/check_longform_qc.py`. Written with Claude Code.
+
+No audio and no server: `score_text` works on the passage and the transcript alone. Each
+case is a transcript a 120 s take could produce, built from one 200-word passage:
+
+- clean: the passage with 3 misheard words, must pass;
+- loop: the passage cut at word 150, then a 4-word phrase said 12 times, must trip the
+  error-run and the repeated 4-gram gates (it aligns as substitutions, not insertions);
+- gibberish tail: the last 40 words replaced by unrelated words, must trip the window
+  gate while the whole-take WER (20 pct) sits right at its own gate;
+- stall: 30 words in the middle never said, must trip the error run too.
+"""
+import doctest
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import longform_qc  # noqa: E402
+
+failures, _ = doctest.testmod(longform_qc)
+assert not failures, "doctests failed"
+
+words = [f"mot{k}" for k in range(200)]
+passage = " ".join(words)
+
+
+def failed(transcript: str) -> list[str]:
+    take = longform_qc.score_text(voice="v", sid="p01", reference=passage,
+                                  transcript=transcript, seconds=120.0, budget_seconds=327.68)
+    return longform_qc.gate(take)
+
+
+clean = words.copy()
+for k in (10, 90, 170):
+    clean[k] = "autre"
+assert failed(" ".join(clean)) == [], failed(" ".join(clean))
+
+loop = words[:150] + ["de", "la", "peau", "rouge"] * 12
+assert {"max_bad_run", "repeat_excess", "window_wer"} <= set(failed(" ".join(loop))), failed(" ".join(loop))
+
+gibberish = words[:160] + [f"zz{k}" for k in range(40)]
+assert "window_wer" in failed(" ".join(gibberish)), failed(" ".join(gibberish))
+
+stall = words[:80] + words[110:]
+assert "max_bad_run" in failed(" ".join(stall)), failed(" ".join(stall))
+
+truncated = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
+                                   seconds=327.68, budget_seconds=327.68)
+assert longform_qc.gate(truncated) == ["truncated"]
+print("longform_qc checks passed")

@@ -1,0 +1,582 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["click", "loguru", "tqdm", "numpy", "scipy", "soundfile", "onnxruntime", "kaldi-native-fbank", "huggingface_hub"]
+# ///
+"""Machine checks on ~120 s takes, so only the survivors need a human ear (Track D).
+
+Written with Claude Code.
+
+Why this exists
+---------------
+A Voxtral voice that reads ten short sentences cleanly can still fall apart a minute in:
+it loops a syllable or a phrase, mumbles, drifts to another speaker or never stops. That is
+what got h_frm_chf dropped from the French roster after it had passed two listening rounds
+(14 of 180 production clips derailed). Listening to 120 s takes of every candidate in every
+language is hours of a human's time; synthesizing them is only GPU time. So the funnel is:
+`sweep.py passages` writes ~120 s passages, `driver.sh` synthesizes and transcribes them
+(the usual tts + stt passes, run by `longform.sh`), and this script reads the result and
+decides which voices go on, so the human only listens to the short list.
+
+Subcommands
+-----------
+candidates  The voices worth trying for one language: the shipped native voices, the
+            hybrids whose SEMANTIC donor (first parent, which sets articulation and
+            stability) is native, and the x_ mixes whose heaviest parent is native.
+score       One row of metrics per take, written to `<run>/longform_qc.jsonl`, plus a
+            per-voice table in `<run>/longform_qc.md`.
+select      The voices that passed every take so far, ranked, optionally capped per
+            acoustic donor, written as the next step's ONLY_FILE.
+listen      Head and tail excerpts of the selected voices, handed to `phone_drop.py`
+            (loudness-matched, CAM++-ordered) for the phone.
+
+What one take is checked for
+----------------------------
+The transcript (whisper, through the stt pass) is aligned word by word to the passage,
+and the alignment rather than the bare WER carries most of the signal, because the
+failures are LOCAL: a take that is perfect for 100 s and loops for the last 20 has a
+whole-take WER of maybe 15 pct, which a clean take with a few misheard names also has.
+Concretely, for a 300-word passage the alignment is a list like
+
+    [("ok", 0), ("ok", 1), ("sub", 2), ..., ("ins", 287), ("ins", 287), ...]
+
+where the number is the passage word the operation sits at (an insertion sits at the next
+passage word). From it:
+
+- `wer`: the usual whole-take rate.
+- `window_wer`: the worst rate over consecutive windows of 40 passage words, i.e. about
+  15 s of speech. Gibberish or a skipped stretch shows up as one window near 1.0.
+- `max_bad_run`: the longest run of consecutive alignment errors of any kind, the gated
+  one. A misheard name costs 1 to 3 in a row; a loop, gibberish or a stall costs dozens.
+  The kind is not reliable enough to gate on separately, since a loop that REPLACES the
+  rest of the passage aligns as substitutions while one that adds to it aligns as
+  insertions, so `max_ins_run` / `max_del_run` are only recorded, to say which it was.
+- `repeat_excess`: how many more times the transcript's repeated 4-grams occur than the
+  passage's. "de la peau de la peau de la peau" gives a large excess, a passage that
+  says "de la" twenty times legitimately gives none.
+- `pace_ratio`: seconds per passage word, divided by the median of every voice's take
+  of the SAME passage in this run. A runaway is slow (it keeps going), a skipper fast.
+  Relative to the run rather than absolute because languages and passages differ.
+- `truncated`: the take hit the token budget (it never ended by itself).
+- `drift`: CAM++ cosine between the first and last 20 s. A voice that slides into a
+  different speaker mid-take is unusable for a dataset that labels takes by voice.
+- `codes`: when the take was made with DUMP_CODES=1, the stage-0 semantic track is read
+  by `code_loops.py` (UltiMed-ASR-FR-v1-scripts), which catches a collapse or a loop
+  without trusting the ASR at all. Missing dumps give no verdict, never a failure.
+
+Two limits worth knowing. Whisper can itself hallucinate on long audio (repeating a line
+over silence), which would charge the voice for the judge's loop; the code check and the
+listen step are the cross-checks. And every threshold below is a first guess: the French
+run carries known references (fr_female and fr_male should pass, h_frm_chf is the known
+derailer), and the thresholds are to be calibrated on them before trusting other
+languages. TODO: calibrate GATES on LONG_fr.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import statistics
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import click
+import numpy as np
+from loguru import logger
+from tqdm import tqdm
+
+HERE = Path(__file__).resolve().parent
+
+# Words per alignment window: about 15 s of speech at the 2 to 3 words/s Voxtral reads at,
+# short enough that a 15 s loop dominates its window, long enough that one misheard drug
+# name does not (1 error in 40 words is 2.5 pct).
+WINDOW_WORDS = 40
+# Seconds of audio at each end compared for speaker drift.
+DRIFT_SECONDS = 20.0
+# Frames per second of stage 0, to turn the ledger's token budget into seconds.
+FRAME_RATE_HZ = 12.5
+# The server's own ceiling, used when a take was made with max_tokens 0 ("server default").
+SERVER_MAX_TOKENS = 4096
+
+# The gates. A take fails when ANY of these trips. First guesses, see the module docstring.
+GATES = {
+    "wer": 0.20,            # whole take
+    "window_wer": 0.50,     # worst 40-word window
+    "max_bad_run": 12,      # consecutive alignment errors of any kind
+    "repeat_excess": 6,     # extra occurrences of repeated 4-grams
+    "pace_high": 1.5,       # x the run's median seconds per word on this passage
+    "pace_low": 0.6,
+    "drift": 0.45,          # CAM++ cosine head vs tail, below = drifted
+}
+
+
+@dataclass
+class TakeScore:
+    """Every metric of one take, and the gates it tripped (empty = passed)."""
+
+    voice: str
+    sid: str
+    seconds: float
+    words: int
+    wer: float
+    window_wer: float
+    head_wer: float
+    tail_wer: float
+    max_bad_run: int
+    max_ins_run: int
+    max_del_run: int
+    repeat_excess: int
+    truncated: bool
+    pace_ratio: float = float("nan")
+    drift: float = float("nan")
+    codes: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+
+
+def sweep_for(run: str):
+    """Import sweep.py bound to one run.
+
+    sweep.py fixes its stage directory from `CLONING_RUN` at import time, so the variable
+    has to be set first. Importing it (rather than re-reading ledger.jsonl here) keeps one
+    owner for the ledger's merge rules, the wav naming and the pool format.
+
+    Parameters
+    ----------
+    run : str
+        Run directory under cache/cloning, e.g. "LONG_fr".
+
+    Returns
+    -------
+    module
+        The imported sweep module.
+    """
+    os.environ["CLONING_RUN"] = run
+    sys.path.insert(0, str(HERE))
+    import sweep
+
+    return sweep
+
+
+def import_code_loops():
+    """Import `code_loops.py` from the UltiMed scripts checkout, or None.
+
+    It lives in UltiMed-ASR-FR-v1-scripts (`utils/`), where the dataset build uses it, and
+    is pure stdlib. Importing it from there instead of copying it keeps a single copy;
+    `$ULTIMED_SCRIPTS_DIR` overrides the sibling-checkout default, like the regex repo.
+    """
+    candidates = [os.environ.get("ULTIMED_SCRIPTS_DIR"),
+                  str(HERE.parents[2] / "UltiMed-ASR-FR-v1-scripts")]
+    for base in filter(None, candidates):
+        utils = Path(base) / "utils"
+        if (utils / "code_loops.py").is_file():
+            sys.path.insert(0, str(utils))
+            import code_loops
+
+            return code_loops
+    logger.warning("code_loops.py not found (set ULTIMED_SCRIPTS_DIR): no code verdicts")
+    return None
+
+
+def align(ref: list[str], hyp: list[str]) -> list[tuple[str, int]]:
+    """Word alignment by Levenshtein with a backtrace.
+
+    `voice_survey._levenshtein` only returns the distance; the positional checks need to
+    know WHERE the errors are, hence this. Ties prefer a match/substitution over an
+    insertion or deletion, which keeps a misheard word a substitution instead of an
+    insertion plus a deletion.
+
+    Parameters
+    ----------
+    ref, hyp : list of str
+        Normalised words (`voice_survey.normalise`).
+
+    Returns
+    -------
+    list of (op, ref_index)
+        op is "ok", "sub", "del" or "ins". An insertion carries the index of the passage
+        word it precedes (len(ref) at the very end).
+
+    Examples
+    --------
+    >>> align(["a", "b", "c"], ["a", "x", "c", "d"])
+    [('ok', 0), ('sub', 1), ('ok', 2), ('ins', 3)]
+    """
+    n, m = len(ref), len(hyp)
+    # Full table: a 400 x 600 one is under 1 MB in int32, and the backtrace needs it all.
+    cost = np.zeros((n + 1, m + 1), dtype=np.int32)
+    cost[:, 0] = np.arange(n + 1)
+    cost[0, :] = np.arange(m + 1)
+    for i in range(1, n + 1):
+        row, above = cost[i], cost[i - 1]
+        word = ref[i - 1]
+        for j in range(1, m + 1):
+            row[j] = min(above[j - 1] + (word != hyp[j - 1]), above[j] + 1, row[j - 1] + 1)
+    ops: list[tuple[str, int]] = []
+    i, j = n, m
+    while i or j:
+        if i and j and cost[i, j] == cost[i - 1, j - 1] + (ref[i - 1] != hyp[j - 1]):
+            ops.append(("ok" if ref[i - 1] == hyp[j - 1] else "sub", i - 1))
+            i, j = i - 1, j - 1
+        elif i and cost[i, j] == cost[i - 1, j] + 1:
+            ops.append(("del", i - 1))
+            i -= 1
+        else:
+            ops.append(("ins", i))
+            j -= 1
+    return ops[::-1]
+
+
+def longest_run(ops: list[tuple[str, int]], kinds: tuple[str, ...]) -> int:
+    """Length of the longest stretch of consecutive operations whose op is in `kinds`."""
+    best = current = 0
+    for op, _ in ops:
+        current = current + 1 if op in kinds else 0
+        best = max(best, current)
+    return best
+
+
+def window_rates(ops: list[tuple[str, int]], n_ref: int) -> list[float]:
+    """Error rate per window of WINDOW_WORDS passage words.
+
+    A trailing window shorter than half a window is merged into the previous one, so the
+    last 5 words of a passage cannot make a 1-error window read as 20 pct.
+    """
+    if n_ref == 0:
+        return []
+    count = max(1, round(n_ref / WINDOW_WORDS))
+    edges = [round(k * n_ref / count) for k in range(count + 1)]
+    errors = [0] * count
+    for op, index in ops:
+        if op == "ok":
+            continue
+        # Insertions at the very end belong to the last window.
+        position = min(index, n_ref - 1)
+        window = next(k for k in range(count) if position < edges[k + 1])
+        errors[window] += 1
+    return [errors[k] / (edges[k + 1] - edges[k]) for k in range(count)]
+
+
+def repeat_excess(ref: list[str], hyp: list[str], n: int = 4) -> int:
+    """Extra occurrences of the transcript's repeated n-grams over the passage's.
+
+    Only n-grams seen at least 3 times in the transcript count, so a single doubled word
+    (common ASR noise) costs nothing while a loop of a phrase costs one per repetition.
+
+    Examples
+    --------
+    >>> repeat_excess("a b c d e".split(), "a b c d a b c d a b c d e".split())
+    2
+    """
+    grams = lambda words: Counter(tuple(words[k:k + n]) for k in range(len(words) - n + 1))
+    hyp_counts, ref_counts = grams(hyp), grams(ref)
+    return sum(max(0, count - ref_counts.get(gram, 0))
+               for gram, count in hyp_counts.items() if count >= 3)
+
+
+def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds: float,
+               budget_seconds: float) -> TakeScore:
+    """Every transcript-based metric of one take (no audio needed).
+
+    Parameters
+    ----------
+    voice, sid : str
+        The take.
+    reference, transcript : str
+        Passage and what the judge heard.
+    seconds : float
+        Take duration.
+    budget_seconds : float
+        The token budget in seconds; a take within 1 s of it never ended by itself.
+
+    Returns
+    -------
+    TakeScore
+        Without `pace_ratio`, `drift`, `codes` or `failed`, which need the whole run or
+        the audio and are filled by `cmd_score`.
+    """
+    from voice_survey import normalise
+
+    ref, hyp = normalise(reference), normalise(transcript)
+    ops = align(ref, hyp)
+    errors = sum(op != "ok" for op, _ in ops)
+    rates = window_rates(ops, len(ref)) or [float("nan")]
+    return TakeScore(voice=voice, sid=sid, seconds=seconds, words=len(ref),
+                     wer=errors / max(1, len(ref)), window_wer=max(rates),
+                     head_wer=rates[0], tail_wer=rates[-1],
+                     max_bad_run=longest_run(ops, ("sub", "ins", "del")),
+                     max_ins_run=longest_run(ops, ("ins",)), max_del_run=longest_run(ops, ("del",)),
+                     repeat_excess=repeat_excess(ref, hyp),
+                     truncated=seconds >= budget_seconds - 1.0)
+
+
+def gate(take: TakeScore) -> list[str]:
+    """Names of the gates this take trips, worst-sounding first."""
+    failed = []
+    if take.truncated:
+        failed.append("truncated")
+    for key in ("max_bad_run", "repeat_excess", "window_wer", "wer"):
+        if getattr(take, key) > GATES[key]:
+            failed.append(key)
+    if take.pace_ratio > GATES["pace_high"]:
+        failed.append("slow")
+    if take.pace_ratio < GATES["pace_low"]:
+        failed.append("fast")
+    if take.drift < GATES["drift"]:  # NaN compares False, so a missing value never fails
+        failed.append("drift")
+    failed += [f"codes:{verdict}" for verdict in take.codes]
+    return failed
+
+
+def acoustic_donor(entry: dict | None, voice: str) -> str:
+    """The parent a listener hears as the voice's identity.
+
+    For a hybrid `h_<sem>_<ac>` it is the acoustic (second) parent; for an x_ mix the
+    heaviest parent; a shipped voice is its own donor.
+    """
+    if not entry:
+        return voice
+    if entry["kind"] == "hybrid":
+        return entry["parents"][1]
+    weights = entry.get("weights") or [1.0] * len(entry["parents"])
+    return entry["parents"][int(np.argmax(weights))]
+
+
+def semantic_donor(entry: dict | None, voice: str) -> str:
+    """The parent that sets articulation: first parent of a hybrid, heaviest of a mix."""
+    if not entry:
+        return voice
+    if entry["kind"] == "hybrid":
+        return entry["parents"][0]
+    return acoustic_donor(entry, voice)
+
+
+@click.group()
+def cli() -> None:
+    """Long-take QC for Track D (see the module docstring)."""
+
+
+@cli.command("candidates")
+@click.option("--lang", required=True, help="Two-letter language: en, fr, de, es, it, nl, pt, ar, hi.")
+@click.option("--pool", default="GRID", show_default=True, help="Pool directory under cache/cloning.")
+@click.option("--out", required=True, type=click.Path(dir_okay=False, path_type=Path))
+def cmd_candidates(lang: str, pool: str, out: Path) -> None:
+    """Write the candidate voices of one language, one per line.
+
+    English has no `en_` voices: its natives are the five neutral/casual/cheerful ones.
+    For example with `--lang de` the natives are de_female and de_male, and a hybrid
+    `h_def_frf` (German articulation, French-female identity) is a candidate while
+    `h_frf_def` (French articulation) is not.
+    """
+    os.environ["CLONING_POOL"] = pool
+    sweep = sweep_for(os.environ.get("CLONING_RUN", "A6"))
+    import tts
+
+    if lang == "en":
+        natives = {v for v in tts.VOXTRAL_VOICES if v.split("_")[0] in ("neutral", "casual", "cheerful")}
+    else:
+        natives = {v for v in tts.VOXTRAL_VOICES if v.startswith(f"{lang}_")}
+    if not natives:
+        raise click.BadParameter(f"no shipped voice for {lang!r}")
+    pool_entries = sweep.load_pool()
+    chosen = sorted(natives) + sorted(
+        name for name, entry in pool_entries.items() if semantic_donor(entry, name) in natives)
+    out.write_text("".join(f"{name}\n" for name in chosen))
+    logger.success(f"{lang}: {len(chosen)} candidates ({len(natives)} shipped) -> {out}")
+
+
+@cli.command("score")
+@click.option("--run", required=True, help="Run directory under cache/cloning, e.g. LONG_fr.")
+@click.option("--pool", default="GRID", show_default=True)
+@click.option("--drift/--no-drift", default=True, show_default=True,
+              help="Compute the CAM++ head/tail similarity (downloads the model once, CPU).")
+def cmd_score(run: str, pool: str, drift: bool) -> None:
+    """Score every transcribed take of a run and write the per-take and per-voice reports."""
+    os.environ["CLONING_POOL"] = pool
+    sweep = sweep_for(run)
+    references = {entry["sid"]: entry["text"]
+                  for entry in json.loads((sweep.STAGE_DIR / "sentences.json").read_text())}
+    rows = [row for row in sweep.read_ledger().values()
+            if row.get("transcript") is not None and row["sid"] in references]
+    if not rows:
+        raise click.ClickException(f"{run}: no transcribed take yet (did the stt pass run?)")
+
+    takes: list[TakeScore] = []
+    for row in rows:
+        budget = (row.get("max_tokens") or SERVER_MAX_TOKENS) / FRAME_RATE_HZ
+        takes.append(score_text(voice=row["voice"], sid=row["sid"],
+                                reference=references[row["sid"]],
+                                transcript=row["transcript"], seconds=row["seconds"],
+                                budget_seconds=budget))
+
+    # Pace relative to every voice reading the same passage: the median absorbs both the
+    # language's speaking rate and the passage's own density.
+    by_sid: dict[str, list[float]] = {}
+    for take in takes:
+        by_sid.setdefault(take.sid, []).append(take.seconds / max(1, take.words))
+    for take in takes:
+        take.pace_ratio = (take.seconds / max(1, take.words)) / statistics.median(by_sid[take.sid])
+
+    code_loops = import_code_loops()
+    rows_by_key = {(row["voice"], row["sid"]): row for row in rows}
+    session = None
+    if drift:
+        from phone_drop import load_campplus
+
+        session = load_campplus(None)
+    for take in tqdm(takes, desc=f"audio checks {run}"):
+        row = rows_by_key[(take.voice, take.sid)]
+        if code_loops and row.get("codes"):
+            take.codes = list(code_loops.inspect_dump(sweep.REPO_ROOT / row["codes"]).verdicts)
+        if session is not None:
+            take.drift = head_tail_similarity(
+                session=session, wav=sweep.wav_for(take.voice, take.sid, row.get("attempt", 0)))
+        take.failed = gate(take)
+
+    out = sweep.STAGE_DIR / "longform_qc.jsonl"
+    out.write_text("".join(json.dumps(asdict(take), ensure_ascii=False) + "\n"
+                           for take in sorted(takes, key=lambda t: (t.voice, t.sid))))
+    report = sweep.STAGE_DIR / "longform_qc.md"
+    report.write_text(voice_table(takes=takes, pool=sweep.load_pool(), run=run))
+    logger.success(f"{len(takes)} takes scored -> {out} and {report}")
+
+
+def head_tail_similarity(*, session, wav: Path) -> float:
+    """CAM++ cosine between the first and the last DRIFT_SECONDS of a take.
+
+    NaN for a take shorter than twice that, where the two ends would overlap.
+    """
+    from phone_drop import campplus_embedding, mono
+
+    samples, rate = mono(wav)
+    span = int(DRIFT_SECONDS * rate)
+    if len(samples) < 2 * span:
+        return float("nan")
+    head = campplus_embedding(session, samples[:span], rate)
+    tail = campplus_embedding(session, samples[-span:], rate)
+    return round(float(head @ tail), 4)
+
+
+def voice_table(*, takes: list[TakeScore], pool: dict, run: str) -> str:
+    """Markdown table, one line per voice, passing voices first and best first."""
+    per_voice: dict[str, list[TakeScore]] = {}
+    for take in takes:
+        per_voice.setdefault(take.voice, []).append(take)
+    lines = [f"# Long-take QC, {run}", "",
+             f"Gates: {json.dumps(GATES)}. Written by longform_qc.py (Claude Code).", "",
+             "| voice | identity | takes | passed | mean WER | worst window | min drift | failures |",
+             "|---|---|---|---|---|---|---|---|"]
+    order = sorted(per_voice, key=lambda v: (any(t.failed for t in per_voice[v]),
+                                             statistics.mean(t.wer for t in per_voice[v])))
+    for voice in order:
+        group = per_voice[voice]
+        reasons = Counter(reason for take in group for reason in take.failed)
+        drifts = [t.drift for t in group if t.drift == t.drift]  # x == x drops NaN
+        drift_cell = f"{min(drifts):.2f}" if drifts else "-"
+        failures = ", ".join(f"{name} x{count}" for name, count in reasons.most_common())
+        lines.append(
+            f"| {voice} | {acoustic_donor(pool.get(voice), voice)} | {len(group)} "
+            f"| {sum(not t.failed for t in group)} "
+            f"| {100 * statistics.mean(t.wer for t in group):.1f} "
+            f"| {100 * max(t.window_wer for t in group):.0f} "
+            f"| {drift_cell} | {failures} |")
+    return "\n".join(lines) + "\n"
+
+
+def read_scores(run: str) -> list[dict]:
+    """The per-take rows `score` wrote for a run."""
+    sweep = sweep_for(run)
+    path = sweep.STAGE_DIR / "longform_qc.jsonl"
+    if not path.is_file():
+        raise click.ClickException(f"{path} missing: run `score` first")
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+@cli.command("select")
+@click.option("--run", required=True)
+@click.option("--pool", default="GRID", show_default=True)
+@click.option("--min-takes", default=1, show_default=True,
+              help="Takes a voice must have been scored on (and passed) to be selected.")
+@click.option("--top", default=0, show_default=True, help="Keep only the N best (0 = all).")
+@click.option("--per-identity", default=0, show_default=True,
+              help="At most N voices per acoustic donor (0 = no cap).")
+@click.option("--out", required=True, type=click.Path(dir_okay=False, path_type=Path))
+def cmd_select(run: str, pool: str, min_takes: int, top: int, per_identity: int, out: Path) -> None:
+    """Write the voices that passed every scored take, best mean WER first.
+
+    The identity cap is what keeps the short list diverse: without it the top 12 German
+    voices could be eight variants of de_female with different articulation donors, which
+    is one voice to a listener and to a dataset.
+    """
+    os.environ["CLONING_POOL"] = pool
+    sweep = sweep_for(run)
+    pool_entries = sweep.load_pool()
+    per_voice: dict[str, list[dict]] = {}
+    for row in read_scores(run):
+        per_voice.setdefault(row["voice"], []).append(row)
+    passed = sorted((statistics.mean(r["wer"] for r in rows), voice)
+                    for voice, rows in per_voice.items()
+                    if len(rows) >= min_takes and not any(r["failed"] for r in rows))
+    chosen: list[str] = []
+    identities: Counter = Counter()
+    for _, voice in passed:
+        identity = acoustic_donor(pool_entries.get(voice), voice)
+        if per_identity and identities[identity] >= per_identity:
+            continue
+        identities[identity] += 1
+        chosen.append(voice)
+        if top and len(chosen) == top:
+            break
+    out.write_text("".join(f"{voice}\n" for voice in chosen))
+    logger.success(f"{len(chosen)} of {len(per_voice)} voices selected -> {out}")
+
+
+@cli.command("listen")
+@click.option("--run", required=True)
+@click.option("--voices", "voice_file", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--sid", default="p01", show_default=True, help="Which passage to excerpt.")
+@click.option("--excerpt", default=25.0, show_default=True, help="Seconds kept at each end.")
+@click.option("--dest", required=True, type=click.Path(file_okay=False, path_type=Path))
+def cmd_listen(run: str, voice_file: Path, sid: str, excerpt: float, dest: Path) -> None:
+    """Cut the first and last seconds of each voice's take and send them to the phone.
+
+    The ear's job here is what the machine cannot judge: naturalness, accent, and whether
+    the voice is pleasant enough to listen to for 100 hours of dataset. The head says how
+    the voice starts, the tail whether it still sounds like itself after two minutes, and
+    50 s per voice instead of 120 is what makes 8 voices x 9 languages listenable.
+    """
+    import soundfile
+
+    from phone_drop import mono
+
+    sweep = sweep_for(run)
+    state = sweep.read_ledger()
+    scores = {(r["voice"], r["sid"]): r for r in read_scores(run)}
+    work = sweep.STAGE_DIR / "listen_excerpts"
+    work.mkdir(exist_ok=True)
+    meta = []
+    for voice in [line.strip() for line in voice_file.read_text().splitlines() if line.strip()]:
+        row = state.get((voice, sid))
+        if not row or not row.get("wav"):
+            logger.warning(f"{voice}: no {sid} take, skipped")
+            continue
+        samples, rate = mono(sweep.wav_for(voice, sid, row.get("attempt", 0)))
+        span = int(excerpt * rate)
+        score = scores.get((voice, sid), {})
+        for part, piece in (("head", samples[:span]), ("tail", samples[-span:])):
+            path = work / f"{voice}__{sid}__{part}.wav"
+            soundfile.write(path, piece, rate)
+            meta.append({"wav": str(path), "voice": voice, "part": part,
+                         "wer": score.get("wer"), "drift": score.get("drift")})
+    meta_path = work / "meta.jsonl"
+    meta_path.write_text("".join(json.dumps(m) + "\n" for m in meta))
+    # phone_drop owns loudness matching, ordering and the index; calling it keeps one copy.
+    subprocess.run(["uv", "run", str(HERE / "phone_drop.py"), *[m["wav"] for m in meta],
+                    "--dest", str(dest), "--meta", str(meta_path), "--replace",
+                    "--title", f"Long-take listen, {run}"], check=True)
+
+
+if __name__ == "__main__":
+    cli()
