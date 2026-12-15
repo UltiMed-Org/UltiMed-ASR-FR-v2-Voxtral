@@ -1161,30 +1161,16 @@ def cmd_sentences(count: int, min_words: int, max_words: int, seed: int, corpus:
     write_sentences(unique[:count], kind="screen")
 
 
-@cli.command("fleurs")
-@click.option("--lang", default="fr_fr", show_default=True, help="FLEURS language directory.")
-@click.option("--split", default="test", show_default=True, help="FLEURS split: test, dev or train.")
-@click.option("--limit", default=0, show_default=True, help="Keep only the first N sentences (0 = all).")
-@click.option("--seed", default=0, show_default=True, help="Seed for the sentence shuffle.")
-def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
-    """Write this run's sentence list from FLEURS, for a benchmark rather than a screen.
+def fleurs_texts(*, lang: str, split: str) -> dict[int, str]:
+    """Every distinct FLEURS sentence of one language and split, keyed by sentence id.
 
-    `sentences` mints a dozen hand-filtered Wikipedia lines to answer "is this voice
-    broken". This command takes the whole of a FLEURS split instead, to answer "how well
-    does this voice read French", on material that has nothing to do with how the voices
-    were built and that everyone else also reports numbers on.
+    Shared by `fleurs` (one sentence per take) and `passages` (sentences concatenated
+    into long takes), so the download, the cache and the column choice live in one place.
 
     The TSV is the entire dataset text (about 50 KB) and is the only part of FLEURS
     needed here: the reference audio is irrelevant, the benchmark scores synthesized
     speech against the reference *text*. It is cached in the run directory, so reruns and
     a machine with no network both work.
-
-    Nothing here filters the sentences. A screen may reject a hard line to keep the
-    measurement about voices; a benchmark may not, or the number stops meaning what its
-    name says. The known rough edge is that `voice_survey.fold_numbers` spells French
-    integers only up to 999, so a reference "1800" is matched literally against whatever
-    the ASR wrote. It affects the same 70 of 332 sentences for every voice, so it moves
-    the absolute rate slightly and the ranking not at all.
 
     Parameters
     ----------
@@ -1192,12 +1178,11 @@ def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
         FLEURS language directory, e.g. "fr_fr".
     split : str
         Which split to read: "test", "dev" or "train".
-    limit : int
-        Keep only the first N sentences after the shuffle. 0 keeps every one.
-    seed : int
-        Shuffle seed. The shuffle matters because FLEURS ids are grouped by source
-        article: reading them in id order would make an interrupted run a handful of
-        topics, while a shuffled prefix is a fair sample of the whole split.
+
+    Returns
+    -------
+    dict[int, str]
+        Sentence id to raw transcription.
     """
     STAGE_DIR.mkdir(parents=True, exist_ok=True)
     cached = STAGE_DIR / f"fleurs-{lang}-{split}.tsv"
@@ -1221,6 +1206,45 @@ def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
             # needs in order to phrase a sentence at all. Scoring is unaffected because
             # `voice_survey.normalise` strips all three from both sides first.
             texts.setdefault(int(row[0]), row[2].strip())
+    return texts
+
+
+@cli.command("fleurs")
+@click.option("--lang", default="fr_fr", show_default=True, help="FLEURS language directory.")
+@click.option("--split", default="test", show_default=True, help="FLEURS split: test, dev or train.")
+@click.option("--limit", default=0, show_default=True, help="Keep only the first N sentences (0 = all).")
+@click.option("--seed", default=0, show_default=True, help="Seed for the sentence shuffle.")
+def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
+    """Write this run's sentence list from FLEURS, for a benchmark rather than a screen.
+
+    `sentences` mints a dozen hand-filtered Wikipedia lines to answer "is this voice
+    broken". This command takes the whole of a FLEURS split instead, to answer "how well
+    does this voice read French", on material that has nothing to do with how the voices
+    were built and that everyone else also reports numbers on.
+
+    The download and cache are `fleurs_texts`'s.
+
+    Nothing here filters the sentences. A screen may reject a hard line to keep the
+    measurement about voices; a benchmark may not, or the number stops meaning what its
+    name says. The known rough edge is that `voice_survey.fold_numbers` spells French
+    integers only up to 999, so a reference "1800" is matched literally against whatever
+    the ASR wrote. It affects the same 70 of 332 sentences for every voice, so it moves
+    the absolute rate slightly and the ranking not at all.
+
+    Parameters
+    ----------
+    lang : str
+        FLEURS language directory, e.g. "fr_fr".
+    split : str
+        Which split to read: "test", "dev" or "train".
+    limit : int
+        Keep only the first N sentences after the shuffle. 0 keeps every one.
+    seed : int
+        Shuffle seed. The shuffle matters because FLEURS ids are grouped by source
+        article: reading them in id order would make an interrupted run a handful of
+        topics, while a shuffled prefix is a fair sample of the whole split.
+    """
+    texts = fleurs_texts(lang=lang, split=split)
 
     # Ids are the stable part, so a sid survives re-running this command, changing the
     # limit, or shuffling with another seed. Rows already in the ledger stay valid.
@@ -1234,6 +1258,119 @@ def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
     words = sum(len(entry["text"].split()) for entry in sentences)
     logger.success(f"{len(sentences)} sentences ({words} words, "
                    f"{words / max(len(sentences), 1):.0f} per sentence) to {destination}")
+
+
+@cli.command("passages")
+@click.option("--lang", default="fr_fr", show_default=True, help="FLEURS language directory.")
+@click.option("--split", default="test", show_default=True, help="FLEURS split: test, dev or train.")
+@click.option("--count", default=13, show_default=True, help="Passages to write.")
+@click.option("--target-seconds", default=120.0, show_default=True, help="Estimated duration of one passage.")
+@click.option("--chars-per-second", default=15.0, show_default=True,
+              help="Reading rate used to turn --target-seconds into characters.")
+@click.option("--corpus", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="Optional text file (one sentence per line, # comments) read BEFORE FLEURS.")
+@click.option("--seed", default=0, show_default=True, help="Seed for the FLEURS sentence shuffle.")
+def cmd_passages(lang: str, split: str, count: int, target_seconds: float,
+                 chars_per_second: float, corpus: str | None, seed: int) -> None:
+    """Write this run's sentence list as long passages, one ~120 s take each (Track D).
+
+    Short sentences hide the failures that matter for dataset generation: a voice that
+    reads 10 s cleanly can still start looping, mumbling or drifting to another speaker
+    after a minute (h_frm_chf passed A8 and A9 and then derailed on 8 pct of production
+    clips). A passage is consecutive sentences joined with a space, long enough that
+    one take exercises the voice for about `target_seconds`.
+
+    Length is estimated in characters because that is the closest thing to a duration
+    that works across scripts. 15 chars/s is the French TTS rate measured for UltiMed
+    (CLAUDE.local.md, real speech is about 12); Arabic and Hindi are written more densely,
+    so their wrappers pass a lower rate. The true duration is in the tts ledger anyway,
+    and the runaway check works on words per second of the voice itself.
+
+    `--corpus` lines come first, in file order, so a language-specific text such as the
+    French medical audition corpus lands in passage 1 (the `screen` step every candidate
+    reads). FLEURS fills the rest, shuffled with `--seed` because its ids are grouped by
+    source article and an unshuffled passage would be one topic.
+
+    Sids are `p01`, `p02`, ...: `sentence_seed` reads the number, so passage k has the
+    same noise seed for every voice, and takes of one passage differ only by the voice.
+
+    Parameters
+    ----------
+    lang : str
+        FLEURS language directory, e.g. "de_de".
+    split : str
+        FLEURS split.
+    count : int
+        How many passages to write. Fewer are written (with a warning) when the text
+        runs out.
+    target_seconds : float
+        Estimated duration of each passage.
+    chars_per_second : float
+        Reading rate for the estimate.
+    corpus : str or None
+        Extra sentences read before FLEURS.
+    seed : int
+        FLEURS shuffle seed.
+    """
+    pool: list[str] = []
+    if corpus:
+        pool += [line.strip() for line in Path(corpus).read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+    fleurs = [text for _, text in sorted(fleurs_texts(lang=lang, split=split).items())]
+    random.Random(seed).shuffle(fleurs)
+    pool += fleurs
+
+    budget = int(target_seconds * chars_per_second)
+    passages: list[str] = []
+    current: list[str] = []
+    for text in pool:
+        current.append(text)
+        if sum(len(part) + 1 for part in current) >= budget:
+            passages.append(" ".join(current))
+            current = []
+            if len(passages) == count:
+                break
+    if len(passages) < count:
+        logger.warning(f"text ran out: {len(passages)} of {count} passages written")
+
+    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    sentences = [{"sid": f"p{index:02d}", "text": text}
+                 for index, text in enumerate(passages, start=1)]
+    destination = STAGE_DIR / "sentences.json"
+    destination.write_text(json.dumps(sentences, indent=2, ensure_ascii=False) + "\n")
+    for entry in sentences:
+        logger.info(f"{entry['sid']}: {len(entry['text'])} chars, "
+                    f"{len(entry['text'].split())} words, "
+                    f"~{len(entry['text']) / chars_per_second:.0f} s")
+    logger.success(f"{len(sentences)} passages to {destination}")
+
+
+def dump_tag(*, voice: str, sid: str, attempt: int) -> str:
+    """Name under which the server dumps one take's stage-0 codes.
+
+    The fork appends frames to `<VOXTRAL_CODE_DUMP_DIR>/<tag>.i16` and sanitises the tag
+    to `[A-Za-z0-9_.-]`, at most 128 characters. Run, voice, sid and attempt all go in,
+    because appending means a reused tag would concatenate two takes into one file.
+
+    Parameters
+    ----------
+    voice, sid : str
+        The take.
+    attempt : int
+        Attempt number.
+
+    Returns
+    -------
+    str
+        A tag that survives the fork's sanitiser unchanged.
+    """
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", f"{RUN}__{voice}__{sid}__a{attempt}")[:128]
+
+
+def dump_path(tag: str) -> Path:
+    """Host path of a dump: compose mounts `./cache` at `/cache` and sets
+    `VOXTRAL_CODE_DUMP_DIR=/cache/cloning/dumps`."""
+    return REPO_ROOT / "cache" / "cloning" / "dumps" / f"{tag}.i16"
 
 
 @cli.command("tts")
@@ -1255,11 +1392,20 @@ def cmd_fleurs(lang: str, split: str, limit: int, seed: int) -> None:
               help="Sweep the shipped voices too, as controls.")
 @click.option("--limit", default=0, show_default=True, help="Stop after N rows this pass (0 = all pending).")
 @click.option("--only-file", default=None, help="Restrict to the voices named in this file (one per line).")
+@click.option("--dump-codes/--no-dump-codes", default=False, show_default=True,
+              help="Ask the server to dump each take's stage-0 codes (fork only), for code_loops.")
 def cmd_tts(depth: int, url: str, concurrency: int, timeout: float, noise_seed: int,
             euler_steps: int, max_tokens: int, junk_threshold: float,
             junk_after: int, include_bases: bool, limit: int,
-            only_file: str | None) -> None:
-    """Synthesize every pending row of the grid."""
+            only_file: str | None, dump_codes: bool) -> None:
+    """Synthesize every pending row of the grid.
+
+    With `--dump-codes` every request also carries `voxtral_dump_codes`, and the ledger
+    row records where the codes land (`codes`). They are what `longform_qc.py` reads to
+    spot a collapsed take without trusting the ASR, about 74 bytes per frame, so 110 KB
+    for a 120 s take. An unpatched server ignores the field and writes nothing, which
+    the QC reads as "no verdict" rather than as a failure.
+    """
     sentences = load_sentences()
     voices = restrict(load_voices(include_bases=include_bases), only_file)
     state = read_ledger()
@@ -1333,10 +1479,21 @@ def cmd_tts(depth: int, url: str, concurrency: int, timeout: float, noise_seed: 
         # is what established that it should), and letting it do so here would silently
         # rewrite the very text a benchmark is measuring, starting with the probe's own
         # `raw` variant.
+        tag = dump_tag(voice=voice, sid=sid, attempt=attempt) if dump_codes else None
+        if tag:
+            # The server APPENDS to the dump, so a leftover from an interrupted pass would
+            # be glued in front of this take. The file belongs to the container's uid; if
+            # it cannot be removed the take is still made, and the QC will see a dump
+            # longer than the audio rather than a silently wrong verdict.
+            try:
+                dump_path(tag).unlink(missing_ok=True)
+            except OSError as error:
+                logger.warning(f"{voice}/{sid}: stale dump not removed: {error}")
         body = tts.build_speech_body(text=sentence["text"], response_format="wav", speed=1.0,
                                      voice=voice, noise_seed=seed, raw_spaces=True,
                                      euler_steps=euler_steps or None,
-                                     max_new_tokens=max_tokens or None)
+                                     max_new_tokens=max_tokens or None,
+                                     dump_codes=tag)
         try:
             status, payload, _, elapsed = tts._post_json(endpoint, body, timeout)
         except OSError as error:
@@ -1362,7 +1519,8 @@ def cmd_tts(depth: int, url: str, concurrency: int, timeout: float, noise_seed: 
         append_ledger({"voice": voice, "sid": sid, "attempt": attempt, "noise_seed": seed,
                        "wav": str(destination.relative_to(REPO_ROOT)),
                        "bytes": len(payload), "request_seconds": round(elapsed, 2),
-                       "seconds": round(audio_seconds, 2), "max_tokens": budget})
+                       "seconds": round(audio_seconds, 2), "max_tokens": budget,
+                       **({"codes": str(dump_path(tag).relative_to(REPO_ROOT))} if tag else {})})
         if attempt == 0:
             watch.observe(voice=voice, sid=sid, seconds=audio_seconds, max_tokens=budget)
 
