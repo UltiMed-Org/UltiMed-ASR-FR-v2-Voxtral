@@ -60,7 +60,15 @@ RUN pip install --no-cache-dir soxr
 # vLLM under our feet. VLLM_OMNI_VERSION_OVERRIDE skips setuptools_scm's git
 # archaeology (the clone is shallow and its HEAD is an untagged branch, which
 # would otherwise version the package as 0.0.dev*).
-COPY vllm-omni /src/vllm-omni
+#
+# The clone arrives as the NAMED build context `vllm-omni` (compose
+# `additional_contexts`), not through the main context, because ./vllm-omni may
+# be a symlink to a clone kept outside the synced repo tree, and a plain COPY
+# never follows a symlink out of the build context ("/vllm-omni: not found").
+# A named context resolves the symlink. .dockerignore does not apply to it,
+# hence the --exclude flags, which keep git objects and bytecode out of the
+# layer (and out of its cache key).
+COPY --from=vllm-omni --exclude=.git --exclude=**/__pycache__ --exclude=.pytest_cache . /src/vllm-omni
 RUN VLLM_OMNI_VERSION_OVERRIDE=0.22.0 pip install --no-cache-dir --no-deps /src/vllm-omni
 
 # Fail the build loudly if the local copy did NOT end up shadowing the bundled

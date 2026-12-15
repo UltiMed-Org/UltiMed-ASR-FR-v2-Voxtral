@@ -177,6 +177,13 @@ services:
     build:
       context: ./voxtral
       dockerfile: Dockerfile
+      # The patched vllm-omni clone, as a named context the Dockerfile COPYs
+      # --from. Relative to THIS file, not to the build context (checked with
+      # `docker compose config`, compose v5.8). A named context, unlike
+      # the main one, follows ./voxtral/vllm-omni when it is a symlink to a clone
+      # kept elsewhere.
+      additional_contexts:
+        vllm-omni: ./voxtral/vllm-omni
       # Bake a passwd entry for the runtime uid/gid so vLLM's getpass.getuser()
       # lookup does not crash ("getpwuid(): uid not found"). Keep these in sync
       # with the `user:` line below.
