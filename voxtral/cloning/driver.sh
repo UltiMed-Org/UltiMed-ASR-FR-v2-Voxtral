@@ -81,6 +81,10 @@
 #                    (default 0.25). 1.0 disables the gate.
 #   JUNK_AFTER       first-attempt takes a voice needs before it can be judged
 #                    (default 12, i.e. 12 of a 30-sentence language).
+#   DUMP_CODES       1 = every tts take also asks the (forked) server to dump its stage-0
+#                    codes under cache/cloning/dumps, recorded as "codes" in the ledger,
+#                    for longform_qc.py's collapse check (about 110 KB per 120 s take).
+#                    Default 0: nothing is dumped.
 #   CLONING_GRID_RUNS  space-separated run names this sweep belongs to, set by grid.sh.
 #                    Only effect: sweep.py draws a second progress bar covering every
 #                    language. Unset (a standalone run) draws the usual single bar.
@@ -125,6 +129,7 @@ MIN_FREE_GB="${MIN_FREE_GB:-25}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-5}"
 JUNK_THRESHOLD="${JUNK_THRESHOLD:-0.25}"
 JUNK_AFTER="${JUNK_AFTER:-12}"
+DUMP_CODES="${DUMP_CODES:-0}"
 RETRY_ON="${RETRY_ON:-runaway}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-900}"
 # SCORE=0 produces audio and stops: no stt pass and no swap back to the ASR container.
@@ -229,7 +234,8 @@ run_pass() {
         tts)   common+=(--concurrency "${TTS_CONCURRENCY}" --euler-steps "${EULER_STEPS}"
                         --max-tokens "${MAX_TOKENS}"
                         --junk-threshold "${JUNK_THRESHOLD}"
-                        --junk-after "${JUNK_AFTER}") ;;
+                        --junk-after "${JUNK_AFTER}")
+               [[ "${DUMP_CODES}" == 1 ]] && common+=(--dump-codes) ;;
         stt)   common+=(--concurrency "${STT_CONCURRENCY}" --language "${STT_LANGUAGE}") ;;
         retry) common+=(--max-attempts "${MAX_ATTEMPTS}" --on "${RETRY_ON}") ;;
     esac
