@@ -56,7 +56,8 @@ passage word). From it:
   insertion the word's length), not from a second alignment, so the windows still sit
   on passage words.
 - `max_bad_run`: the longest run of consecutive alignment errors of any kind, the gated
-  one. A misheard name costs 1 to 3 in a row; a loop, gibberish or a stall costs dozens.
+  one (under CER, a substitution at most half the word's characters away is a spelling
+  variant and does not count). A misheard name costs 1 to 3 in a row; a loop, gibberish or a stall costs dozens.
   The kind is not reliable enough to gate on separately, since a loop that REPLACES the
   rest of the passage aligns as substitutions while one that adds to it aligns as
   insertions, so `max_ins_run` / `max_del_run` are only recorded, to say which it was.
@@ -383,12 +384,19 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
     rates = window_rates(ops, len(ref)) or [float("nan")]
     costs, sizes = char_costs(ref=ref, hyp=hyp, ops=ops), [len(word) for word in ref]
     char_rates = window_rates(ops, len(ref), costs=costs, sizes=sizes) or [float("nan")]
+    # Under CER a substitution at most half a word's characters away is a spelling
+    # variant (Hindi पर्यावरन for पर्यावरण), not an error, so it breaks a bad run
+    # instead of extending it. Without this, a clean Arabic take whose transcript
+    # spells twelve words in a row its own way failed `max_bad_run` at 9 pct CER.
+    bad_ops = ops if metric == "wer" else [
+        ("near", index) if op == "sub" and 2 * cost <= sizes[index] else (op, index)
+        for (op, index), cost in zip(ops, costs)]
     return TakeScore(voice=voice, sid=sid, seconds=seconds, words=len(ref),
                      wer=errors / max(1, len(ref)), window_wer=max(rates),
                      cer=sum(costs) / max(1, sum(sizes)), window_cer=max(char_rates),
                      metric=metric,
                      head_wer=rates[0], tail_wer=rates[-1],
-                     max_bad_run=longest_run(ops, ("sub", "ins", "del")),
+                     max_bad_run=longest_run(bad_ops, ("sub", "ins", "del")),
                      max_ins_run=longest_run(ops, ("ins",)), max_del_run=longest_run(ops, ("del",)),
                      repeat_excess=repeat_excess(ref, hyp),
                      truncated=seconds >= budget_seconds - 1.0)

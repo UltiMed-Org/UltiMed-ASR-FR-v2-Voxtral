@@ -64,6 +64,11 @@ near = [word.replace("o", "p") if k % 3 == 0 else word for k, word in enumerate(
 assert "wer" in failed(" ".join(near)), failed(" ".join(near))
 assert failed(" ".join(near), metric="cer") == [], failed(" ".join(near), metric="cer")
 assert {"max_bad_run", "repeat_excess"} <= set(failed(" ".join(loop), metric="cer"))
+# Twenty near spellings IN A ROW: a word-level run under WER, but no run at all under CER
+# (a clean Arabic take failed `max_bad_run` this way at 9 pct CER).
+near_run = [word.replace("o", "p") if 50 <= k < 70 else word for k, word in enumerate(words)]
+assert "max_bad_run" in failed(" ".join(near_run)), failed(" ".join(near_run))
+assert failed(" ".join(near_run), metric="cer") == [], failed(" ".join(near_run), metric="cer")
 assert "window_cer" in failed(" ".join(gibberish), metric="cer"), failed(" ".join(gibberish), metric="cer")
 
 truncated = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
