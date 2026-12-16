@@ -63,7 +63,7 @@ passage word). From it:
 - `drift`: CAM++ cosine between the first and last 20 s. A voice that slides into a
   different speaker mid-take is unusable for a dataset that labels takes by voice.
 - `codes`: when the take was made with DUMP_CODES=1, the stage-0 semantic track is read
-  by `code_loops.py` (UltiMed-ASR-FR-v1-scripts), which catches a collapse or a loop
+  by `code_loops.py` (next to this file), which catches a collapse or a loop
   without trusting the ASR at all. Missing dumps give no verdict, never a failure.
 
 Two limits worth knowing. Whisper can itself hallucinate on long audio (repeating a line
@@ -163,23 +163,16 @@ def sweep_for(run: str):
 
 
 def import_code_loops():
-    """Import `code_loops.py` from the UltiMed scripts checkout, or None.
+    """Import `code_loops.py`, which sits next to this file.
 
-    It lives in UltiMed-ASR-FR-v1-scripts (`utils/`), where the dataset build uses it, and
-    is pure stdlib. Importing it from there instead of copying it keeps a single copy;
-    `$ULTIMED_SCRIPTS_DIR` overrides the sibling-checkout default, like the regex repo.
+    Imported by name with this directory on `sys.path` rather than loaded by path:
+    `code_loops` defines dataclasses, and `@dataclass` needs the module registered in
+    `sys.modules` to resolve its own annotations.
     """
-    candidates = [os.environ.get("ULTIMED_SCRIPTS_DIR"),
-                  str(HERE.parents[2] / "UltiMed-ASR-FR-v1-scripts")]
-    for base in filter(None, candidates):
-        utils = Path(base) / "utils"
-        if (utils / "code_loops.py").is_file():
-            sys.path.insert(0, str(utils))
-            import code_loops
+    sys.path.insert(0, str(HERE))
+    import code_loops
 
-            return code_loops
-    logger.warning("code_loops.py not found (set ULTIMED_SCRIPTS_DIR): no code verdicts")
-    return None
+    return code_loops
 
 
 def align(ref: list[str], hyp: list[str]) -> list[tuple[str, int]]:
@@ -474,7 +467,7 @@ def cmd_score(run: str, pool: str, drift: bool) -> None:
         session = load_campplus(None)
     for take in tqdm(takes, desc=f"audio checks {run}"):
         row = rows_by_key[(take.voice, take.sid)]
-        if code_loops and row.get("codes"):
+        if row.get("codes"):
             take.codes = list(code_loops.inspect_dump(sweep.REPO_ROOT / row["codes"]).verdicts)
         if session is not None:
             take.drift = head_tail_similarity(

@@ -1003,7 +1003,7 @@ Automated gates per take (`voxtral/cloning/longform_qc.py`), all thresholds firs
 - Positional WER: the transcript is aligned to the reference word by word (jiwer), errors are counted in windows of 40 reference words (own Levenshtein backtrace, no jiwer dependency), and the worst window and the head-vs-tail difference are kept. A take that degrades after 60 s shows here even when its overall WER looks fine.
 - Loop signals: the longest run of consecutive errors of any kind (a loop that replaces the rest of the passage aligns as substitutions, not insertions, so an insertion-only run misses it; the insertion and deletion runs are kept as numbers only), and the share of transcript 4-grams repeated 3 or more times beyond what the reference repeats.
 - Speaker drift: CAM++ cosine between the first 20 s and the last 20 s of the take.
-- Code collapse, when the take's stage-0 codes were dumped (`DUMP_CODES=1`): `code_loops.inspect_dump` verdicts from the UltiMed scripts repo.
+- Code collapse, when the take's stage-0 codes were dumped (`DUMP_CODES=1`): `code_loops.inspect_dump` verdicts (`voxtral/cloning/code_loops.py`, moved here from the UltiMed scripts repo, which now loads it from this repo).
 
 Acceptance: 4 or more voices per language pass every gate on all 13 takes and are kept by ear (or machine-verified only, for languages the user does not speak), and the per-language roster files `voxtral/cloning/voices_<lang>_production.txt` exist.
 
