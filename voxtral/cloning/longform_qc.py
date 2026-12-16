@@ -47,6 +47,14 @@ passage word). From it:
 - `wer`: the usual whole-take rate.
 - `window_wer`: the worst rate over consecutive windows of 40 passage words, i.e. about
   15 s of speech. Gibberish or a skipped stretch shows up as one window near 1.0.
+- `cer` / `window_cer`: the same two on characters, for the languages in CER_LANGUAGES
+  (ar, hi), where they REPLACE `wer` / `window_wer` in the gates (`metric_for_run`).
+  Whisper writes those languages with spelling variants of its own (Hindi पर्यावरन for
+  पर्यावरण), so one wrong vowel sign costs a whole word under WER and the clean takes
+  sit at 25 to 40 pct WER. The characters come from the word alignment (`char_costs`:
+  a substitution costs the edit distance between the two words, a deletion or an
+  insertion the word's length), not from a second alignment, so the windows still sit
+  on passage words.
 - `max_bad_run`: the longest run of consecutive alignment errors of any kind, the gated
   one. A misheard name costs 1 to 3 in a row; a loop, gibberish or a stall costs dozens.
   The kind is not reliable enough to gate on separately, since a loop that REPLACES the
@@ -71,7 +79,11 @@ over silence), which would charge the voice for the judge's loop; the code check
 listen step are the cross-checks. And every threshold below is a first guess: the French
 run carries known references (fr_female and fr_male should pass, h_frm_chf is the known
 derailer), and the thresholds are to be calibrated on them before trusting other
-languages. TODO: calibrate GATES on LONG_fr.
+languages. The CER gates were calibrated on the WER-gated takes of the Latin-script runs:
+on takes passing the WER gates, take CER p95 is 0.04 to 0.07 (en, de, es, it, nl, pt) and
+0.165 in fr, and the worst-window CER reaches 0.33 to 0.51, so 0.15 / 0.40 is about as
+strict as the WER gates are there, while still rejecting nearly every take those runs
+fail on content (e.g. 123 / 123 in fr, 228 / 234 in en).
 """
 
 from __future__ import annotations
@@ -112,7 +124,18 @@ GATES = {
     "pace_high": 1.5,       # x the run's median seconds per word on this passage
     "pace_low": 0.6,
     "drift": 0.45,          # CAM++ cosine head vs tail, below = drifted
+    "cer": 0.15,            # whole take, CER languages only (see CER_LANGUAGES)
+    "window_cer": 0.40,     # worst 40-word window, CER languages only
 }
+
+# Languages gated on character rather than word error rate. On Arabic and Hindi the judge
+# (whisper) writes many correct words in a spelling that differs from the passage's by one
+# character, e.g. Hindi पर्यावरन for पर्यावरण or Arabic hamza / ta marbuta variants. Each
+# of those is a full word error, so a clean take reads WER 25 to 40 and every voice fails
+# the 0.20 gate. Charged by character, the same take costs 1 / 8 of a word per such
+# variant, while a loop or gibberish stays expensive (whole words inserted or replaced).
+# The run name `LONG_<lang>` decides, see `metric_for_run`.
+CER_LANGUAGES = {"ar", "hi"}
 
 
 @dataclass
@@ -132,6 +155,10 @@ class TakeScore:
     max_del_run: int
     repeat_excess: int
     truncated: bool
+    cer: float = float("nan")
+    window_cer: float = float("nan")
+    # Which of wer / cer (and their window_ twin) the content gates read, see CER_LANGUAGES.
+    metric: str = "wer"
     pace_ratio: float = float("nan")
     drift: float = float("nan")
     codes: list[str] = field(default_factory=list)
@@ -233,25 +260,79 @@ def longest_run(ops: list[tuple[str, int]], kinds: tuple[str, ...]) -> int:
     return best
 
 
-def window_rates(ops: list[tuple[str, int]], n_ref: int) -> list[float]:
+def char_costs(*, ref: list[str], hyp: list[str], ops: list[tuple[str, int]]) -> list[int]:
+    """Character edits each word operation costs, for CER on top of the word alignment.
+
+    Re-aligning by character would be a pure-Python O(chars^2) table, about 2000 x 2000
+    for a 120 s passage, per take. Pricing the word alignment's operations instead is
+    linear: a substitution costs the character distance between the two words, a deletion
+    the deleted word's length, an insertion the inserted word's, a match nothing. The sum
+    can exceed a true character alignment's (it never moves a character across a word
+    boundary), which only matters for glued or split words, rare in these transcripts.
+
+    Examples
+    --------
+    >>> ref, hyp = ["abc", "defg", "h"], ["abc", "dxfg", "zz"]
+    >>> ops = align(ref, hyp)
+    >>> ops, char_costs(ref=ref, hyp=hyp, ops=ops)
+    ([('ok', 0), ('sub', 1), ('sub', 2)], [0, 1, 2])
+    >>> char_costs(ref=["ab"], hyp=["ab", "cde"], ops=align(["ab"], ["ab", "cde"]))
+    [0, 3]
+    """
+    from voice_survey import _levenshtein
+
+    costs, j = [], 0  # j walks the transcript in step with the alignment
+    for op, index in ops:
+        if op == "ok":
+            costs.append(0)
+            j += 1
+        elif op == "sub":
+            costs.append(_levenshtein(ref[index], hyp[j]))
+            j += 1
+        elif op == "del":
+            costs.append(len(ref[index]))
+        else:  # ins
+            costs.append(len(hyp[j]))
+            j += 1
+    return costs
+
+
+def window_rates(ops: list[tuple[str, int]], n_ref: int, *, costs: list[int] | None = None,
+                 sizes: list[int] | None = None) -> list[float]:
     """Error rate per window of WINDOW_WORDS passage words.
 
     A trailing window shorter than half a window is merged into the previous one, so the
     last 5 words of a passage cannot make a 1-error window read as 20 pct.
+
+    Word mode by default (every non-ok operation costs 1, a window weighs its word count).
+    For CER pass `costs` (one per operation, `char_costs`) and `sizes` (characters per
+    passage word): the windows are still cut on WORDS, so both rates look at the same 15 s
+    stretches, only what is counted changes.
     """
     if n_ref == 0:
         return []
+    costs = costs if costs is not None else [int(op != "ok") for op, _ in ops]
+    sizes = sizes if sizes is not None else [1] * n_ref
     count = max(1, round(n_ref / WINDOW_WORDS))
     edges = [round(k * n_ref / count) for k in range(count + 1)]
     errors = [0] * count
-    for op, index in ops:
+    for (op, index), cost in zip(ops, costs):
         if op == "ok":
             continue
         # Insertions at the very end belong to the last window.
         position = min(index, n_ref - 1)
         window = next(k for k in range(count) if position < edges[k + 1])
-        errors[window] += 1
-    return [errors[k] / (edges[k + 1] - edges[k]) for k in range(count)]
+        errors[window] += cost
+    return [errors[k] / max(1, sum(sizes[edges[k]:edges[k + 1]])) for k in range(count)]
+
+
+def metric_for_run(run: str) -> str:
+    """"cer" for a `LONG_<lang>` run of a CER_LANGUAGES language, "wer" otherwise.
+
+    >>> metric_for_run("LONG_hi"), metric_for_run("LONG_fr"), metric_for_run("GRID")
+    ('cer', 'wer', 'wer')
+    """
+    return "cer" if run.rsplit("_", 1)[-1] in CER_LANGUAGES else "wer"
 
 
 def repeat_excess(ref: list[str], hyp: list[str], n: int = 4) -> int:
@@ -272,7 +353,7 @@ def repeat_excess(ref: list[str], hyp: list[str], n: int = 4) -> int:
 
 
 def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds: float,
-               budget_seconds: float) -> TakeScore:
+               budget_seconds: float, metric: str = "wer") -> TakeScore:
     """Every transcript-based metric of one take (no audio needed).
 
     Parameters
@@ -285,6 +366,8 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
         Take duration.
     budget_seconds : float
         The token budget in seconds; a take within 1 s of it never ended by itself.
+    metric : str
+        "wer" or "cer": which rate the content gates read. Both are always computed.
 
     Returns
     -------
@@ -298,8 +381,12 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
     ops = align(ref, hyp)
     errors = sum(op != "ok" for op, _ in ops)
     rates = window_rates(ops, len(ref)) or [float("nan")]
+    costs, sizes = char_costs(ref=ref, hyp=hyp, ops=ops), [len(word) for word in ref]
+    char_rates = window_rates(ops, len(ref), costs=costs, sizes=sizes) or [float("nan")]
     return TakeScore(voice=voice, sid=sid, seconds=seconds, words=len(ref),
                      wer=errors / max(1, len(ref)), window_wer=max(rates),
+                     cer=sum(costs) / max(1, sum(sizes)), window_cer=max(char_rates),
+                     metric=metric,
                      head_wer=rates[0], tail_wer=rates[-1],
                      max_bad_run=longest_run(ops, ("sub", "ins", "del")),
                      max_ins_run=longest_run(ops, ("ins",)), max_del_run=longest_run(ops, ("del",)),
@@ -307,10 +394,14 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
                      truncated=seconds >= budget_seconds - 1.0)
 
 
+def content_keys(take: TakeScore) -> tuple[str, ...]:
+    """The text gates of a take, the error rates being WER or CER per `take.metric`."""
+    return ("max_bad_run", "repeat_excess", f"window_{take.metric}", take.metric)
+
+
 def content_ok(take: TakeScore) -> bool:
     """Whether a take said the passage: not truncated and inside every text gate."""
-    return not take.truncated and all(getattr(take, key) <= GATES[key]
-                                      for key in ("max_bad_run", "repeat_excess", "window_wer", "wer"))
+    return not take.truncated and all(getattr(take, key) <= GATES[key] for key in content_keys(take))
 
 
 def reference_paces(takes: list[TakeScore]) -> dict[str, float]:
@@ -360,7 +451,7 @@ def gate(take: TakeScore) -> list[str]:
     failed = []
     if take.truncated:
         failed.append("truncated")
-    for key in ("max_bad_run", "repeat_excess", "window_wer", "wer"):
+    for key in content_keys(take):
         if getattr(take, key) > GATES[key]:
             failed.append(key)
     if take.pace_ratio > GATES["pace_high"]:
@@ -446,13 +537,15 @@ def cmd_score(run: str, pool: str, drift: bool) -> None:
     if not rows:
         raise click.ClickException(f"{run}: no transcribed take yet (did the stt pass run?)")
 
+    # ar/hi are judged on characters, see CER_LANGUAGES.
+    metric = metric_for_run(run)
     takes: list[TakeScore] = []
     for row in rows:
         budget = (row.get("max_tokens") or SERVER_MAX_TOKENS) / FRAME_RATE_HZ
         takes.append(score_text(voice=row["voice"], sid=row["sid"],
                                 reference=references[row["sid"]],
                                 transcript=row["transcript"], seconds=row["seconds"],
-                                budget_seconds=budget))
+                                budget_seconds=budget, metric=metric))
 
     references_pace = reference_paces(takes)
     for take in takes:
@@ -503,12 +596,18 @@ def voice_table(*, takes: list[TakeScore], pool: dict, run: str) -> str:
     per_voice: dict[str, list[TakeScore]] = {}
     for take in takes:
         per_voice.setdefault(take.voice, []).append(take)
+    # Every take of a run shares one metric (metric_for_run), so the first take's
+    # names the columns: `wer` for most languages, `cer` for CER_LANGUAGES.
+    metric = takes[0].metric
     lines = [f"# Long-take QC, {run}", "",
-             f"Gates: {json.dumps(GATES)}. Written by longform_qc.py (Claude Code).", "",
-             "| voice | identity | takes | passed | mean WER | worst window | min drift | failures |",
+             f"Gates: {json.dumps(GATES)}. Content judged on {metric.upper()}. "
+             "Written by longform_qc.py (Claude Code).", "",
+             f"| voice | identity | takes | passed | mean {metric.upper()} | worst window "
+             "| min drift | failures |",
              "|---|---|---|---|---|---|---|---|"]
     order = sorted(per_voice, key=lambda v: (any(t.failed for t in per_voice[v]),
-                                             statistics.mean(t.wer for t in per_voice[v])))
+                                             statistics.mean(getattr(t, metric)
+                                                             for t in per_voice[v])))
     for voice in order:
         group = per_voice[voice]
         reasons = Counter(reason for take in group for reason in take.failed)
@@ -518,8 +617,8 @@ def voice_table(*, takes: list[TakeScore], pool: dict, run: str) -> str:
         lines.append(
             f"| {voice} | {acoustic_donor(pool.get(voice), voice)} | {len(group)} "
             f"| {sum(not t.failed for t in group)} "
-            f"| {100 * statistics.mean(t.wer for t in group):.1f} "
-            f"| {100 * max(t.window_wer for t in group):.0f} "
+            f"| {100 * statistics.mean(getattr(t, metric) for t in group):.1f} "
+            f"| {100 * max(getattr(t, f'window_{metric}') for t in group):.0f} "
             f"| {drift_cell} | {failures} |")
     return "\n".join(lines) + "\n"
 
@@ -542,7 +641,8 @@ def rank_voices(rows: list[dict], *, min_takes: int, max_failures: int) -> list[
     runaway (WER 176, truncated). With several takes per step a voice that fails 1 of 3
     goes on and has to prove itself again, while one that fails 2 of 3 does not.
 
-    Ranking is by failure count first, then by MEDIAN WER over all takes: the median,
+    Ranking is by failure count first, then by MEDIAN error rate over all takes (the
+    take's own `metric`, WER unless the language is in CER_LANGUAGES): the median,
     because a failed take's WER can be over 100 pct and would bury an otherwise excellent
     voice under a mean, and the failures are already counted by the first key.
 
@@ -577,7 +677,9 @@ def rank_voices(rows: list[dict], *, min_takes: int, max_failures: int) -> list[
     for voice, takes in per_voice.items():
         failures = sum(bool(take["failed"]) for take in takes)
         if len(takes) >= min_takes and failures <= max_failures:
-            ranked.append((failures, statistics.median(take["wer"] for take in takes), voice))
+            ranked.append((failures,
+                           statistics.median(take[take.get("metric", "wer")] for take in takes),
+                           voice))
     return [voice for _, _, voice in sorted(ranked)]
 
 

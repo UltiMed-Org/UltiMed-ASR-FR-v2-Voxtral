@@ -15,7 +15,10 @@ case is a transcript a 120 s take could produce, built from one 200-word passage
   error-run and the repeated 4-gram gates (it aligns as substitutions, not insertions);
 - gibberish tail: the last 40 words replaced by unrelated words, must trip the window
   gate while the whole-take WER (20 pct) sits right at its own gate;
-- stall: 30 words in the middle never said, must trip the error run too.
+- stall: 30 words in the middle never said, must trip the error run too;
+- near spellings (the ar/hi case): one letter wrong in every third word, fails on WER
+  (33 pct) but passes once judged on characters (`metric="cer"`), while the loop and
+  the gibberish tail still fail under cer.
 
 Last, phone_drop.py (whose CAM++ helpers longform_qc imports) must import with
 longform_qc's own dependency list; that part runs `uv` and needs its cache or network.
@@ -34,9 +37,10 @@ words = [f"mot{k}" for k in range(200)]
 passage = " ".join(words)
 
 
-def failed(transcript: str) -> list[str]:
+def failed(transcript: str, metric: str = "wer") -> list[str]:
     take = longform_qc.score_text(voice="v", sid="p01", reference=passage,
-                                  transcript=transcript, seconds=120.0, budget_seconds=327.68)
+                                  transcript=transcript, seconds=120.0, budget_seconds=327.68,
+                                  metric=metric)
     return longform_qc.gate(take)
 
 
@@ -53,6 +57,14 @@ assert "window_wer" in failed(" ".join(gibberish)), failed(" ".join(gibberish))
 
 stall = words[:80] + words[110:]
 assert "max_bad_run" in failed(" ".join(stall)), failed(" ".join(stall))
+
+# Whisper's own spelling of a Hindi word (पर्यावरन for पर्यावरण) is one character off:
+# every third word here gets one letter wrong, `mot12` -> `mpt12`.
+near = [word.replace("o", "p") if k % 3 == 0 else word for k, word in enumerate(words)]
+assert "wer" in failed(" ".join(near)), failed(" ".join(near))
+assert failed(" ".join(near), metric="cer") == [], failed(" ".join(near), metric="cer")
+assert {"max_bad_run", "repeat_excess"} <= set(failed(" ".join(loop), metric="cer"))
+assert "window_cer" in failed(" ".join(gibberish), metric="cer"), failed(" ".join(gibberish), metric="cer")
 
 truncated = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
                                    seconds=327.68, budget_seconds=327.68)
