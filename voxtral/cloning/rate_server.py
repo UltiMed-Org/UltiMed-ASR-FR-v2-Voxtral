@@ -1,9 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["click", "loguru"]
+# dependencies = ["click", "loguru", "tqdm"]
 # ///
-"""Phone-friendly web page to rate a `phone_drop.py` audition set clip by clip.
+"""Phone-friendly web page to rate audition sets clip by clip.
+
+Two kinds of set are served, told apart by the `role` column of their index.csv:
+the C1 conversions written by `phone_drop.py` (described first below) and the
+Track D long-take shortlists written by `longform_qc.py --drop` (role
+`listen_excerpts`, see "Track D long takes" at the end). Several `--set`
+directories can be served on one page, e.g. one drop box per language.
 
 Why this exists
 ---------------
@@ -51,6 +57,23 @@ Inputs: the `--set` directory written by `phone_drop.py` (its index.csv gives
 role, group, gain, source path and meta such as utt, target, a, b, cer), the
 transcript jsonl written by the ultra repo's `scripts/drug-rules/transcribe_onnx.py`.
 
+Track D long takes
+------------------
+Each shortlisted voice read a ~120 s passage; the drop box holds its first and
+last 25 s (`<voice>__p01__head.wav` / `__tail.wav`), loudness-equalized like C1.
+The automatic gates (judge WER and CER, looping, pace, speaker drift) already
+passed, so the page asks what only an ear can tell: naturalness, sound quality,
+whether the voice is the same at both ends (the other end is one tap away),
+the problems heard, perceived gender and "keep this voice". The text panel shows
+the passage and the judge's transcript of the WHOLE take, read from the stage
+ledger through `sweep.read_ledger` (so the merge rules live in one place); no
+`--hyps` file is needed. Badges show the take WER and the drift.
+
+With several sets, rating keys are `<set name>/<role>/<stem>` because one voice
+can appear in two sets; a single set keeps `<role>/<stem>`, so the C1 ratings
+file stays readable. Audio is addressed as `/audio/<set name>/<wav name>` and
+only names listed in an index are served.
+
 Written with Claude Code.
 """
 
@@ -59,6 +82,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -69,12 +93,19 @@ from urllib.parse import unquote
 import click
 from loguru import logger
 
+# sweep.py owns the ledger format and its merge rules (last write wins, a higher
+# `attempt` replaces the row). The long-take items reuse `sweep.read_ledger` for the
+# judge transcript instead of re-implementing that merge here. Its import chain is
+# light (stdlib + click/loguru/tqdm), hence tqdm in the dependencies above.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sweep  # noqa: E402
+
 # Voice name prefix -> language of the text that voice's minted utterances read.
 # `casual`, `cheerful` and `neutral` are Voxtral's English voices.
 LANGUAGES = {
     "fr": "French", "de": "German", "es": "Spanish", "it": "Italian", "pt": "Portuguese",
     "nl": "Dutch", "ar": "Arabic", "hi": "Hindi", "casual": "English", "cheerful": "English",
-    "neutral": "English",
+    "neutral": "English", "en": "English",
 }
 # The user's languages: fluent in French and English, reads German, maybe Spanish
 # and Italian. Anything else gets a "you may not understand this" warning so the
@@ -109,6 +140,11 @@ def build_items(set_dir: Path, hyps: dict[str, str]) -> list[dict]:
     """
     with (set_dir / "index.csv").open(encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
+    # A Track D drop (longform_qc --drop) holds only `listen_excerpts` rows: the head
+    # and tail of one ~120 s take per voice. Those need a different item builder
+    # (no source/target voices, the expected text comes from the stage dir).
+    if rows and all(row["role"] == "listen_excerpts" for row in rows):
+        return build_long_items(set_dir=set_dir, rows=rows)
     for row in rows:
         row["stem"] = Path(row["source"]).stem
         row["key"] = f"{row['role']}/{row['stem']}"
@@ -164,6 +200,90 @@ def build_items(set_dir: Path, hyps: dict[str, str]) -> list[dict]:
                 "cer": float(row["cer"]) if row.get("cer") else None,
                 "compare": compare,
                 "who": who,
+            }
+        )
+    return items
+
+
+def build_long_items(*, set_dir: Path, rows: list[dict]) -> list[dict]:
+    """Items for a Track D listening drop (head and tail excerpts of long takes).
+
+    Each excerpt is 25 s cut from a ~120 s take of passage `p01`. The page shows the
+    whole passage the take reads and the judge transcript of the whole take, both read
+    from the stage directory the excerpt came from (`<stage>/listen_excerpts/<wav>`,
+    so the stage is the source's grandparent), plus a button to play the other end of
+    the same take, which is how a drift over the two minutes is heard.
+
+    Parameters
+    ----------
+    set_dir : Path
+        The drop box, named `voxtral_LONG_<lang>` (the language code is read from it).
+    rows : list of dict
+        Its index.csv rows (all of role `listen_excerpts`).
+
+    Returns
+    -------
+    list of dict
+        One entry per excerpt, in the drop's play order.
+
+    Examples
+    --------
+    A row with source `.../LONG_fr/listen_excerpts/fr_male__p01__tail.wav` gives
+    `{"key": "listen_excerpts/fr_male__p01__tail", "voice": "fr_male", "part": "tail",
+    "expected": "<p01 passage>", "heard": "<judge transcript of the whole take>", ...}`.
+    """
+    code = set_dir.name.rsplit("_", 1)[-1]
+    language = LANGUAGES.get(code, "unknown")
+    # Per stage dir: (p01 passage, merged ledger). Every row of one box normally shares
+    # one stage dir, but nothing forces it, so cache by dir rather than assume.
+    stage_cache: dict[Path, tuple[str, dict]] = {}
+
+    def stage_info(stage_dir: Path) -> tuple[str, dict]:
+        if stage_dir not in stage_cache:
+            sentences = json.loads((stage_dir / "sentences.json").read_text(encoding="utf-8"))
+            passage = next((s["text"] for s in sentences if s["sid"] == "p01"), "")
+            # read_ledger reads the module global at call time, so point it at this
+            # stage first (the server is single-threaded until serve_forever).
+            sweep.STAGE_DIR = stage_dir
+            stage_cache[stage_dir] = (passage, sweep.read_ledger())
+        return stage_cache[stage_dir]
+
+    for row in rows:
+        row["stem"] = Path(row["source"]).stem
+        row["key"] = f"{row['role']}/{row['stem']}"
+    by_voice_part = {(row["voice"], row["part"]): row for row in rows}
+
+    items = []
+    for row in rows:
+        voice, part = row["voice"], row["part"]
+        passage, ledger = stage_info(Path(row["source"]).parent.parent)
+        other_part = "tail" if part == "head" else "head"
+        other = by_voice_part.get((voice, other_part))
+        compare = [{"label": f"Other end of the same take ({other_part})", "file": other["file"]}] if other else []
+        items.append(
+            {
+                "key": row["key"],
+                "file": row["file"],
+                "rank": int(row["rank"]),
+                "group": int(row["group"]),
+                "role": row["role"],
+                "title": f"{voice}, {part} of a ~120 s take",
+                "gain_db": float(row["gain_db"]),
+                "lufs": float(row["lufs"]),
+                "capped": row["capped"] == "True",
+                "language": language,
+                "understood": language in UNDERSTOOD,
+                "expected": passage,
+                "expected_label": f"Passage the whole take reads (this clip is only its {'first' if part == 'head' else 'last'} 25 s):",
+                "heard": ledger.get((voice, "p01"), {}).get("transcript", ""),
+                "heard_label": "Judge transcript of the whole ~120 s take:",
+                "cer": None,
+                "compare": compare,
+                "who": [],
+                "voice": voice,
+                "part": part,
+                "wer": float(row["wer"]) if row.get("wer") else None,
+                "drift": float(row["drift"]) if row.get("drift") else None,
             }
         )
     return items
@@ -233,6 +353,18 @@ const Q = [
  {id:"gender", label:"Perceived voice", opts:["Female","Male","Ambiguous"]},
  {id:"usable", label:"Accept this voice for UltiMed?", opts:["Yes","Maybe","No"]},
 ];
+// Long-take excerpts (Track D) ask about the voice as a TTS candidate: the automatic
+// gates already checked the words, so the human ear is spent on naturalness and on
+// whether the voice holds up from the start to the end of a ~120 s take.
+const QL = [
+ {id:"intel", label:"Intelligibility", opts:["Every word clear","A few words lost","Mostly lost","Unintelligible","Can't judge (language)"]},
+ {id:"natural", label:"Naturalness", opts:["Natural","Slightly synthetic","Clearly synthetic","Robotic / broken"]},
+ {id:"quality", label:"Sound quality", opts:["Clean","Minor artifacts","Strong artifacts","Broken / noise"]},
+ {id:"stability", label:"Compared with the other end of the take", opts:["Same voice","Slight drift","Clearly changed","Didn't compare"]},
+ {id:"artifacts", label:"Problems heard (several allowed)", multi:true, opts:["Hiss / noise","Metallic / buzzy","Muffled","Clicks / glitches","Voice wobbles or changes mid-clip","Odd pitch","Odd speed / rhythm","Too quiet / too loud","Mumbling / skipped words","Looping / repeats","Mispronunciations","Accent off for the language"]},
+ {id:"gender", label:"Perceived voice", opts:["Female","Male","Ambiguous"]},
+ {id:"keep", label:"Keep this voice for dataset generation?", opts:["Yes","Maybe","No"]},
+];
 let items=[], ratings={}, i=0;
 const $=id=>document.getElementById(id);
 async function load(){
@@ -240,7 +372,7 @@ async function load(){
   const h=parseInt(location.hash.slice(1)); i = isNaN(h) ? firstUnrated(0) : Math.min(Math.max(h-1,0),items.length-1);
   show();
 }
-function rated(it){const r=ratings[it.key]; return r && (r.intel||r.usable||r.flag);}
+function rated(it){const r=ratings[it.key]; return r && (r.intel||r.usable||r.keep||r.flag);}
 function firstUnrated(from){for(let k=from;k<items.length;k++) if(!rated(items[k])) return k; for(let k=0;k<from;k++) if(!rated(items[k])) return k; return from;}
 function cur(){return ratings[items[i].key] || (ratings[items[i].key]={});}
 function save(){
@@ -249,23 +381,27 @@ function save(){
    .then(r=>{$("saved").textContent = r.ok ? "saved "+new Date().toLocaleTimeString() : "SAVE FAILED";});
   bar();
 }
-function bar(){const n=items.filter(rated).length; $("bar").style.width=(100*n/items.length)+"%"; $("count").textContent=`clip ${i+1} / ${items.length}  ·  ${n} rated  ·  group c${String(items[i].group).padStart(2,"0")}`;}
+function bar(){const n=items.filter(rated).length; $("bar").style.width=(100*n/items.length)+"%"; $("count").textContent=`clip ${i+1} / ${items.length}  ·  ${n} rated  ·  ${items[i].set ? items[i].set+" · " : ""}group c${String(items[i].group).padStart(2,"0")}`;}
 function show(){
   const it=items[i], r=cur(); location.hash=i+1;
   $("title").textContent=it.title;
   let b=`<span class="badge">${it.role}</span><span class="badge ${it.understood?"":"bad"}">${it.language}${it.understood?"":" (you may not understand it)"}</span>`;
   const g=it.gain_db; b+=`<span class="badge ${g>12?"warn":""}">gain ${g>=0?"+":""}${g.toFixed(1)} dB (was ${it.lufs.toFixed(0)} LUFS)</span>`;
   if(it.capped) b+=`<span class="badge">capped, plays quieter</span>`;
+  // Long-take badges: the take's judge WER (gate 0.2) and the speaker drift between its ends
+  // (orange past longform_qc's gate of 0.45; a shortlisted take is normally below it).
+  if(it.wer!=null) b+=`<span class="badge ${it.wer>0.2?"warn":""}">take WER ${(100*it.wer).toFixed(1)}%</span>`;
+  if(it.drift!=null) b+=`<span class="badge ${it.drift>0.45?"warn":""}">drift ${it.drift.toFixed(2)}</span>`;
   $("badges").innerHTML=b;
   play(it.file, "this clip", $("autoplay").checked);
   $("compare").innerHTML=""; for(const c of it.compare){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ "+c.label; x.onclick=()=>play(c.file, c.label); $("compare").appendChild(x);}
   if(it.compare.length){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ back to this clip"; x.onclick=()=>play(it.file, "this clip"); $("compare").appendChild(x);}
   $("text").classList.add("hidden"); $("showtext").textContent="Show text";
-  let t=""; if(it.expected) t+=`<div class="meta">Should say (ultra on the untouched source):</div><div>${esc(it.expected)}</div><br>`;
-  t+=`<div class="meta">Ultra heard in this clip${it.cer!=null?` (CER ${(100*it.cer).toFixed(0)}%)`:""}:</div><div>${esc(it.heard||"(nothing)")}</div>`;
+  let t=""; if(it.expected) t+=`<div class="meta">${esc(it.expected_label||"Should say (ultra on the untouched source):")}</div><div>${esc(it.expected)}</div><br>`;
+  t+=`<div class="meta">${esc(it.heard_label||"Ultra heard in this clip")}${it.cer!=null?` (CER ${(100*it.cer).toFixed(0)}%)`:""}:</div><div>${esc(it.heard||"(nothing)")}</div>`;
   $("text").innerHTML=t;
   const qs=$("questions"); qs.innerHTML="";
-  for(const q of Q){
+  for(const q of (it.role==="listen_excerpts" ? QL : Q)){
     const opts = q.id==="who" ? it.who : q.opts; if(!opts || !opts.length) continue;
     const f=document.createElement("fieldset"); f.innerHTML=`<legend>${q.label}</legend>`;
     for(const o of opts){
@@ -302,9 +438,14 @@ load();
 """
 
 
-def make_handler(*, set_dir: Path, items: list[dict], store: Store):
-    """Build the request handler class bound to one set and one ratings file."""
-    files = {item["file"] for item in items}
+def make_handler(*, set_by_name: dict[str, Path], items: list[dict], store: Store):
+    """Build the request handler class bound to the served sets and one ratings file.
+
+    Every item's `file` (and its compare buttons' files) is `<set name>/<wav name>`,
+    so `/audio/<set name>/<wav name>` resolves through `set_by_name` without ever
+    putting an absolute path in the page.
+    """
+    files = {item["file"] for item in items} | {c["file"] for item in items for c in item["compare"]}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002 (stdlib signature)
@@ -326,8 +467,9 @@ def make_handler(*, set_dir: Path, items: list[dict], store: Store):
                 body = json.dumps({"items": items, "ratings": store.data}, ensure_ascii=False).encode()
                 self.send_bytes(body, "application/json")
             elif path.startswith("/audio/") and path[len("/audio/"):] in files:
-                # Only names from the index are served, so no path can escape set_dir.
-                self.send_audio(set_dir / path[len("/audio/"):])
+                # Only names from the indexes are served, so no path can escape a set dir.
+                set_name, wav_name = path[len("/audio/"):].split("/", 1)
+                self.send_audio(set_by_name[set_name] / wav_name)
             else:
                 self.send_bytes(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
 
@@ -369,24 +511,41 @@ def make_handler(*, set_dir: Path, items: list[dict], store: Store):
 
 
 @click.command()
-@click.option("--set", "set_dir", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path), help="phone_drop.py output directory.")
-@click.option("--hyps", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Transcript jsonl ({audio, hyp}) from transcribe_onnx.py.")
+@click.option("--set", "set_dirs", required=True, multiple=True, type=click.Path(exists=True, file_okay=False, path_type=Path), help="Drop directory (phone_drop.py or longform_qc --drop output). Repeat to serve several sets on one page.")
+@click.option("--hyps", default=None, type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Transcript jsonl ({audio, hyp}) from transcribe_onnx.py. Needed for C1 sets; long-take sets read the judge transcript from their ledger.")
 @click.option("--ratings", required=True, type=click.Path(dir_okay=False, path_type=Path), help="JSON file the answers are saved to (created if missing).")
 @click.option("--host", default="100.64.0.2", show_default=True, help="Bind address (default: the tailnet IP of attila.hsnet.olicorne.org).")
 @click.option("--port", default=8792, show_default=True)
-def main(*, set_dir: Path, hyps: Path, ratings: Path, host: str, port: int) -> None:
-    """Serve the rating page for one audition set."""
+def main(*, set_dirs: tuple[Path, ...], hyps: Path | None, ratings: Path, host: str, port: int) -> None:
+    """Serve the rating page for one or several audition sets."""
     transcripts = {}
-    for line in hyps.read_text(encoding="utf-8").splitlines():
-        row = json.loads(line)
-        transcripts[str(Path(row["audio"]).resolve())] = row["hyp"]
-    items = build_items(set_dir, transcripts)
+    if hyps is not None:
+        for line in hyps.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            transcripts[str(Path(row["audio"]).resolve())] = row["hyp"]
+    set_by_name = {set_dir.name: set_dir for set_dir in set_dirs}
+    if len(set_by_name) != len(set_dirs):
+        raise click.BadParameter("two --set directories share a name; the page addresses sets by name")
+    items = []
+    for set_name, set_dir in set_by_name.items():
+        for item in build_items(set_dir, transcripts):
+            # File names are namespaced by set so the audio route can find the dir.
+            item["file"] = f"{set_name}/{item['file']}"
+            for button in item["compare"]:
+                button["file"] = f"{set_name}/{button['file']}"
+            # Keys stay `<role>/<stem>` for a single set, which keeps the C1 ratings
+            # file readable; several sets could collide (same voice in two runs), so
+            # those keys carry the set name.
+            if len(set_by_name) > 1:
+                item["key"] = f"{set_name}/{item['key']}"
+            item["set"] = set_name
+            items.append(item)
     missing = sum(1 for item in items if not item["heard"])
     if missing:
-        logger.warning(f"{missing} clips have no transcript in {hyps.name}")
+        logger.warning(f"{missing} clips have no transcript")
     store = Store(ratings)
-    logger.info(f"{len(items)} clips, {len(store.data)} already rated, answers -> {ratings}")
-    server = ThreadingHTTPServer((host, port), make_handler(set_dir=set_dir, items=items, store=store))
+    logger.info(f"{len(items)} clips from {len(set_by_name)} set(s), {len(store.data)} already rated, answers -> {ratings}")
+    server = ThreadingHTTPServer((host, port), make_handler(set_by_name=set_by_name, items=items, store=store))
     logger.success(f"serving on http://{host}:{port}/")
     server.serve_forever()
 
