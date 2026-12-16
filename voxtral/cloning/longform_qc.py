@@ -55,9 +55,10 @@ passage word). From it:
 - `repeat_excess`: how many more times the transcript's repeated 4-grams occur than the
   passage's. "de la peau de la peau de la peau" gives a large excess, a passage that
   says "de la" twenty times legitimately gives none.
-- `pace_ratio`: seconds per passage word, divided by the median of every voice's take
-  of the SAME passage in this run. A runaway is slow (it keeps going), a skipper fast.
-  Relative to the run rather than absolute because languages and passages differ.
+- `pace_ratio`: seconds per passage word, divided by the median of the CLEAN takes of
+  the SAME passage in this run (see `reference_paces`). A runaway is slow (it keeps
+  going), a skipper fast. Relative to the run rather than absolute because languages and
+  passages differ.
 - `truncated`: the take hit the token budget (it never ended by itself).
 - `drift`: CAM++ cosine between the first and last 20 s. A voice that slides into a
   different speaker mid-take is unusable for a dataset that labels takes by voice.
@@ -313,6 +314,54 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
                      truncated=seconds >= budget_seconds - 1.0)
 
 
+def content_ok(take: TakeScore) -> bool:
+    """Whether a take said the passage: not truncated and inside every text gate."""
+    return not take.truncated and all(getattr(take, key) <= GATES[key]
+                                      for key in ("max_bad_run", "repeat_excess", "window_wer", "wer"))
+
+
+def reference_paces(takes: list[TakeScore]) -> dict[str, float]:
+    """Seconds per passage word of a normal reading, per passage.
+
+    The median over the CLEAN takes only (`content_ok`). The median over every take broke
+    on the French screen, where most candidates are hybrids that derail: on passage p02,
+    23 of 50 takes ran to the 327 s cap, so the median was a runaway's pace and the 14
+    clean readings, fr_female's at WER 7.6 among them, came out at 0.37 to 0.4 of it and
+    were failed as `fast`. A passage with no clean take falls back to the clean takes of
+    the whole run (scaled per word, so passage density mostly cancels), then to all takes.
+
+    >>> def take(sid, seconds, wer):
+    ...     return TakeScore(voice="v", sid=sid, words=100, seconds=seconds, wer=wer, window_wer=wer,
+    ...                      head_wer=wer, tail_wer=wer, max_bad_run=0, max_ins_run=0,
+    ...                      max_del_run=0, repeat_excess=0, truncated=seconds > 300)
+    >>> takes = [take("p02", 40.0, 0.05), take("p02", 44.0, 0.08)] + [take("p02", 327.68, 1.7)] * 3
+    >>> round(reference_paces(takes)["p02"], 4)  # the median of all five would be 3.2768
+    0.42
+    >>> round(reference_paces([take("p03", 327.68, 1.7)] + takes)["p03"], 4)  # no clean p03 take
+    0.42
+
+    Parameters
+    ----------
+    takes : list of TakeScore
+        Every scored take of the run, `pace_ratio` not set yet.
+
+    Returns
+    -------
+    dict
+        Passage id -> reference seconds per word.
+    """
+    def per_word(take: TakeScore) -> float:
+        return take.seconds / max(1, take.words)
+
+    clean = [take for take in takes if content_ok(take)]
+    fallback = statistics.median(per_word(take) for take in (clean or takes))
+    references = {}
+    for sid in {take.sid for take in takes}:
+        paces = [per_word(take) for take in clean if take.sid == sid]
+        references[sid] = statistics.median(paces) if paces else fallback
+    return references
+
+
 def gate(take: TakeScore) -> list[str]:
     """Names of the gates this take trips, worst-sounding first."""
     failed = []
@@ -412,13 +461,9 @@ def cmd_score(run: str, pool: str, drift: bool) -> None:
                                 transcript=row["transcript"], seconds=row["seconds"],
                                 budget_seconds=budget))
 
-    # Pace relative to every voice reading the same passage: the median absorbs both the
-    # language's speaking rate and the passage's own density.
-    by_sid: dict[str, list[float]] = {}
+    references_pace = reference_paces(takes)
     for take in takes:
-        by_sid.setdefault(take.sid, []).append(take.seconds / max(1, take.words))
-    for take in takes:
-        take.pace_ratio = (take.seconds / max(1, take.words)) / statistics.median(by_sid[take.sid])
+        take.pace_ratio = (take.seconds / max(1, take.words)) / references_pace[take.sid]
 
     code_loops = import_code_loops()
     rows_by_key = {(row["voice"], row["sid"]): row for row in rows}
