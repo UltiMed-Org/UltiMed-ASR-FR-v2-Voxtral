@@ -18,7 +18,8 @@ Two moving parts:
      is the one variable part: `CRISPASR_ASR_GGML` (unset = the turbo file) is
      interpolated into `CRISPASR_EXTRA_ARGS`, so a QC tier can flip the judge to
      `ggml-large-v3.bin` without editing the compose. It has to be in the environment
-     of the `docker compose` process, which here means `./.env` (compose reads it by
+     of the `docker compose` process, which here means `./.env` (git-ignored, copied from
+     the tracked `.env.example`; compose reads it by
      itself, and it survives this sudoers' refusal of `sudo -E docker compose`) or an
      export inherited by something already running as root, e.g. the dataset repo's
      `driver.sh` -> `switch_server.sh` under `sudo -E`. The compose
@@ -465,7 +466,7 @@ hand-run recipe.)
   `./models_tts_ignore_backups/` → `/models` (TTS baked refs); `./cache/` → `/cache`
   (auto-downloaded models land here). `voices/` is a symlink to the reference-clip source.
 - Model/audio binaries are gitignored (`**/*.gguf`, `**/*.mp3`, `**/*.wav`, the `models_*`
-  dirs, `cache`, `CrispASR_source`, `voices`, `voxtral/vllm-omni/`), so the tracked repo is
+  dirs, `cache`, `CrispASR_source`, `voices`, `voxtral/vllm-omni` (a dir or a symlink), the machine-specific `.env`), so the tracked repo is
   just compose + the scripts + `Caddyfile` (the `crispasr-lb` ASR load-balancer config) +
   `utils/` + `voxtral/`.
 - `voxtral/` holds the Voxtral TTS experiment (serving Voxtral TTS via **vLLM**, not

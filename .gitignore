@@ -5,6 +5,7 @@
 .coreml/
 .test/
 .venv/
+.env
 .env.*
 !.env.example
 .vs/
@@ -112,4 +113,6 @@ voices
 #   git clone --branch v0.22.0 --depth 1 \
 #     https://github.com/vllm-project/vllm-omni.git voxtral/vllm-omni
 # then re-apply the `perso` commits (see the Voxtral TTS section of CLAUDE.md).
-voxtral/vllm-omni/
+# No trailing slash: the checkout may be a symlink to a clone elsewhere, and a
+# `dir/` pattern does not match a symlink.
+voxtral/vllm-omni
