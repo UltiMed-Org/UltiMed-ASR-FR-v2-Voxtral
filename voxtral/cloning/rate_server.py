@@ -62,12 +62,17 @@ Track D long takes
 Each shortlisted voice read a ~120 s passage; the drop box holds its first and
 last 25 s (`<voice>__p01__head.wav` / `__tail.wav`), loudness-equalized like C1.
 The automatic gates (judge WER and CER, looping, pace, speaker drift) already
-passed, so the page asks what only an ear can tell: naturalness, sound quality,
-whether the voice is the same at both ends (the other end is one tap away),
-the problems heard, perceived gender and "keep this voice". The text panel shows
+passed, so the page asks what only an ear can tell. Both ends of one take are
+ONE item (key `<role>/<voice>__p01`), laid out top to bottom: the start with
+its questions (intelligibility, naturalness, sound quality, problems heard),
+then, scrolling down, the end with questions that compare it to the start
+(same voice?, quality better or worse?, what changed?), then the verdict on
+the voice (perceived gender, keep it?). Two separate items asking the same
+questions about two excerpts of one voice proved confusing to rate. The text panel shows
 the passage and the judge's transcript of the WHOLE take, read from the stage
 ledger through `sweep.read_ledger` (so the merge rules live in one place); no
-`--hyps` file is needed. Badges show the take WER and the drift.
+`--hyps` file is needed. Badges show the take WER and the start/end speaker
+similarity (longform_qc's `drift`, a cosine: high = same voice).
 
 With several sets, rating keys are `<set name>/<role>/<stem>` because one voice
 can appear in two sets; a single set keeps `<role>/<stem>`, so the C1 ratings
@@ -206,31 +211,40 @@ def build_items(set_dir: Path, hyps: dict[str, str]) -> list[dict]:
 
 
 def build_long_items(*, set_dir: Path, rows: list[dict]) -> list[dict]:
-    """Items for a Track D listening drop (head and tail excerpts of long takes).
+    """Items for a Track D listening drop: ONE item per take, holding both its ends.
 
-    Each excerpt is 25 s cut from a ~120 s take of passage `p01`. The page shows the
-    whole passage the take reads and the judge transcript of the whole take, both read
-    from the stage directory the excerpt came from (`<stage>/listen_excerpts/<wav>`,
-    so the stage is the source's grandparent), plus a button to play the other end of
-    the same take, which is how a drift over the two minutes is heard.
+    Each take is a ~120 s reading of passage `p01`, and the drop box holds two 25 s
+    excerpts of it, its head and its tail. They used to be two separate items asking
+    the same questions, which read as "rate these two identical clips twice". So the
+    head and tail of one voice are merged into one item: the page plays the head
+    first and asks about the voice itself, then plays the tail further down and asks
+    how it compares with the start, which is the question a long take exists to
+    answer (does the voice hold up for two minutes?).
+
+    The page also shows the whole passage and the judge transcript of the whole take,
+    both read from the stage directory the excerpts came from
+    (`<stage>/listen_excerpts/<wav>`, so the stage is the source's grandparent).
 
     Parameters
     ----------
     set_dir : Path
         The drop box, named `voxtral_LONG_<lang>` (the language code is read from it).
     rows : list of dict
-        Its index.csv rows (all of role `listen_excerpts`).
+        Its index.csv rows (all of role `listen_excerpts`, one per excerpt).
 
     Returns
     -------
     list of dict
-        One entry per excerpt, in the drop's play order.
+        One entry per voice, in the drop's play order (the rank of its first excerpt).
+        `file` is the head (or the only excerpt when one end is missing) and
+        `end_file` the tail (None when missing).
 
     Examples
     --------
-    A row with source `.../LONG_fr/listen_excerpts/fr_male__p01__tail.wav` gives
-    `{"key": "listen_excerpts/fr_male__p01__tail", "voice": "fr_male", "part": "tail",
-    "expected": "<p01 passage>", "heard": "<judge transcript of the whole take>", ...}`.
+    Rows `.../LONG_fr/listen_excerpts/fr_male__p01__head.wav` and `...__tail.wav` give
+    one item `{"key": "listen_excerpts/fr_male__p01", "voice": "fr_male",
+    "file": "<head wav>", "end_file": "<tail wav>", "expected": "<p01 passage>",
+    "heard": "<judge transcript of the whole take>", ...}`.
     """
     code = set_dir.name.rsplit("_", 1)[-1]
     language = LANGUAGES.get(code, "unknown")
@@ -248,42 +262,45 @@ def build_long_items(*, set_dir: Path, rows: list[dict]) -> list[dict]:
             stage_cache[stage_dir] = (passage, sweep.read_ledger())
         return stage_cache[stage_dir]
 
-    for row in rows:
-        row["stem"] = Path(row["source"]).stem
-        row["key"] = f"{row['role']}/{row['stem']}"
-    by_voice_part = {(row["voice"], row["part"]): row for row in rows}
+    # Group the excerpts by voice, keeping the drop order: dicts keep insertion order,
+    # and rows are visited by rank, so a voice sits where its first excerpt was ranked.
+    by_voice: dict[str, dict[str, dict]] = {}
+    for row in sorted(rows, key=lambda r: int(r["rank"])):
+        by_voice.setdefault(row["voice"], {})[row["part"]] = row
 
     items = []
-    for row in rows:
-        voice, part = row["voice"], row["part"]
-        passage, ledger = stage_info(Path(row["source"]).parent.parent)
-        other_part = "tail" if part == "head" else "head"
-        other = by_voice_part.get((voice, other_part))
-        compare = [{"label": f"Other end of the same take ({other_part})", "file": other["file"]}] if other else []
+    for voice, parts in by_voice.items():
+        head, tail = parts.get("head"), parts.get("tail")
+        first = head or tail  # a box always has at least one excerpt per listed voice
+        passage, ledger = stage_info(Path(first["source"]).parent.parent)
+        # The key drops the `__head` / `__tail` suffix: it names the take, not a clip.
+        stem = re.sub(r"__(head|tail)$", "", Path(first["source"]).stem)
         items.append(
             {
-                "key": row["key"],
-                "file": row["file"],
-                "rank": int(row["rank"]),
-                "group": int(row["group"]),
-                "role": row["role"],
-                "title": f"{voice}, {part} of a ~120 s take",
-                "gain_db": float(row["gain_db"]),
-                "lufs": float(row["lufs"]),
-                "capped": row["capped"] == "True",
+                "key": f"{first['role']}/{stem}",
+                "file": first["file"],
+                "file_label": "Start of the take (first 25 s)" if head else "End of the take (last 25 s)",
+                "end_file": tail["file"] if head and tail else None,
+                "end_label": "End of the take (last 25 s)",
+                "rank": int(first["rank"]),
+                "group": int(first["group"]),
+                "role": first["role"],
+                "title": f"{voice}, one ~120 s take",
+                "gain_db": float(first["gain_db"]),
+                "lufs": float(first["lufs"]),
+                "capped": first["capped"] == "True",
                 "language": language,
                 "understood": language in UNDERSTOOD,
                 "expected": passage,
-                "expected_label": f"Passage the whole take reads (this clip is only its {'first' if part == 'head' else 'last'} 25 s):",
+                "expected_label": "Passage the whole take reads (you hear its first and last 25 s):",
                 "heard": ledger.get((voice, "p01"), {}).get("transcript", ""),
                 "heard_label": "Judge transcript of the whole ~120 s take:",
                 "cer": None,
-                "compare": compare,
+                "compare": [],
                 "who": [],
                 "voice": voice,
-                "part": part,
-                "wer": float(row["wer"]) if row.get("wer") else None,
-                "drift": float(row["drift"]) if row.get("drift") else None,
+                "wer": float(first["wer"]) if first.get("wer") else None,
+                "drift": float(first["drift"]) if first.get("drift") else None,
             }
         )
     return items
@@ -327,17 +344,28 @@ PAGE = r"""<!doctype html>
  .text{background:#1c1c1c;border-radius:8px;padding:8px;margin:6px 0} .hidden{display:none}
  .progress{height:6px;background:#333;border-radius:3px} .progress div{height:6px;background:#2b6cb0;border-radius:3px}
  #saved{color:#6c6;font-size:.85em}
+ h2.part{font-size:1em;margin:18px 0 2px;padding-top:10px;border-top:2px solid #2b6cb0;color:#9cf}
 </style></head><body>
 <div class="progress"><div id="bar"></div></div>
 <div class="meta" id="count"></div>
 <h1 id="title"></h1>
 <div id="badges"></div>
+<h2 class="part hidden" id="part1"></h2>
 <div class="row"><div class="meta">Now playing: <b id="playing">this clip</b></div><label><input type="checkbox" id="autoplay"> Autoplay on next</label></div>
 <audio id="player" controls preload="auto"></audio>
 <div id="compare"></div>
 <button id="showtext">Show text</button>
 <div id="text" class="text hidden"></div>
 <div id="questions"></div>
+<!-- Long takes only: the second end of the same take, below the first one's questions, so the
+     page reads top to bottom as "listen to the start, judge it, scroll, listen to the end,
+     say what changed, then decide on the voice". -->
+<div id="endpart" class="hidden">
+ <h2 class="part" id="part2"></h2>
+ <audio id="player2" controls preload="none"></audio>
+ <div id="q_end"></div>
+</div>
+<div id="overall" class="hidden"><h2 class="part">Overall verdict on this voice</h2><div id="q_overall"></div></div>
 <fieldset><legend>Flag / note</legend>
  <button id="flag">🚩 Flag this clip</button>
  <textarea id="note" rows="4" placeholder="Anything worth telling (free text)"></textarea>
@@ -353,15 +381,23 @@ const Q = [
  {id:"gender", label:"Perceived voice", opts:["Female","Male","Ambiguous"]},
  {id:"usable", label:"Accept this voice for UltiMed?", opts:["Yes","Maybe","No"]},
 ];
-// Long-take excerpts (Track D) ask about the voice as a TTS candidate: the automatic
-// gates already checked the words, so the human ear is spent on naturalness and on
-// whether the voice holds up from the start to the end of a ~120 s take.
-const QL = [
+// Long takes (Track D) are one item per take: the start of the ~120 s take first (QL_START),
+// then its end below (QL_END, asked as a comparison with the start, so the same questions are
+// never asked twice about two excerpts of one voice), then the verdict on the voice (QL_ALL).
+// The automatic gates already checked the words, so the ear is spent on naturalness and on
+// whether the voice holds up over the take.
+const QL_START = [
  {id:"intel", label:"Intelligibility", opts:["Every word clear","A few words lost","Mostly lost","Unintelligible","Can't judge (language)"]},
  {id:"natural", label:"Naturalness", opts:["Natural","Slightly synthetic","Clearly synthetic","Robotic / broken"]},
  {id:"quality", label:"Sound quality", opts:["Clean","Minor artifacts","Strong artifacts","Broken / noise"]},
- {id:"stability", label:"Compared with the other end of the take", opts:["Same voice","Slight drift","Clearly changed","Didn't compare"]},
- {id:"artifacts", label:"Problems heard (several allowed)", multi:true, opts:["Hiss / noise","Metallic / buzzy","Muffled","Clicks / glitches","Voice wobbles or changes mid-clip","Odd pitch","Odd speed / rhythm","Too quiet / too loud","Mumbling / skipped words","Looping / repeats","Mispronunciations","Accent off for the language"]},
+ {id:"artifacts", label:"Problems heard (several allowed)", multi:true, opts:["Hiss / noise","Metallic / buzzy","Muffled","Clicks / glitches","Voice wobbles","Odd pitch","Odd speed / rhythm","Too quiet / too loud","Mumbling / skipped words","Looping / repeats","Mispronunciations","Accent off for the language"]},
+];
+const QL_END = [
+ {id:"same_voice", label:"Still the same voice as at the start?", opts:["Same voice","Slight drift","Clearly changed"]},
+ {id:"end_quality", label:"Quality compared with the start", opts:["Better","Same","Worse"]},
+ {id:"changes", label:"What changed? (several allowed)", multi:true, opts:["Timbre","Pitch","Pace","Accent","Volume","More artifacts","Looping / repeats","Mumbling / skipped words","Nothing"]},
+];
+const QL_ALL = [
  {id:"gender", label:"Perceived voice", opts:["Female","Male","Ambiguous"]},
  {id:"keep", label:"Keep this voice for dataset generation?", opts:["Yes","Maybe","No"]},
 ];
@@ -381,43 +417,57 @@ function save(){
    .then(r=>{$("saved").textContent = r.ok ? "saved "+new Date().toLocaleTimeString() : "SAVE FAILED";});
   bar();
 }
-function bar(){const n=items.filter(rated).length; $("bar").style.width=(100*n/items.length)+"%"; $("count").textContent=`clip ${i+1} / ${items.length}  ·  ${n} rated  ·  ${items[i].set ? items[i].set+" · " : ""}group c${String(items[i].group).padStart(2,"0")}`;}
+function bar(){const n=items.filter(rated).length; $("bar").style.width=(100*n/items.length)+"%"; $("count").textContent=`${items[i].role==="listen_excerpts"?"take":"clip"} ${i+1} / ${items.length}  ·  ${n} rated  ·  ${items[i].set ? items[i].set+" · " : ""}group c${String(items[i].group).padStart(2,"0")}`;}
 function show(){
   const it=items[i], r=cur(); location.hash=i+1;
   $("title").textContent=it.title;
   let b=`<span class="badge">${it.role}</span><span class="badge ${it.understood?"":"bad"}">${it.language}${it.understood?"":" (you may not understand it)"}</span>`;
   const g=it.gain_db; b+=`<span class="badge ${g>12?"warn":""}">gain ${g>=0?"+":""}${g.toFixed(1)} dB (was ${it.lufs.toFixed(0)} LUFS)</span>`;
   if(it.capped) b+=`<span class="badge">capped, plays quieter</span>`;
-  // Long-take badges: the take's judge WER (gate 0.2) and the speaker drift between its ends
-  // (orange past longform_qc's gate of 0.45; a shortlisted take is normally below it).
+  // Long-take badges: the take's judge WER (gate 0.2) and longform_qc's `drift`, which is the
+  // CAM++ cosine SIMILARITY of the take's two ends: high = same speaker, orange below its gate
+  // of 0.45 (a shortlisted take normally sits well above it).
   if(it.wer!=null) b+=`<span class="badge ${it.wer>0.2?"warn":""}">take WER ${(100*it.wer).toFixed(1)}%</span>`;
-  if(it.drift!=null) b+=`<span class="badge ${it.drift>0.45?"warn":""}">drift ${it.drift.toFixed(2)}</span>`;
+  if(it.drift!=null) b+=`<span class="badge ${it.drift<0.45?"warn":""}">start/end similarity ${it.drift.toFixed(2)}</span>`;
   $("badges").innerHTML=b;
-  play(it.file, "this clip", $("autoplay").checked);
+  play(it.file, it.file_label||"this clip", $("autoplay").checked);
   $("compare").innerHTML=""; for(const c of it.compare){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ "+c.label; x.onclick=()=>play(c.file, c.label); $("compare").appendChild(x);}
   if(it.compare.length){const x=document.createElement("button"); x.className="cmp"; x.textContent="▶ back to this clip"; x.onclick=()=>play(it.file, "this clip"); $("compare").appendChild(x);}
   $("text").classList.add("hidden"); $("showtext").textContent="Show text";
   let t=""; if(it.expected) t+=`<div class="meta">${esc(it.expected_label||"Should say (ultra on the untouched source):")}</div><div>${esc(it.expected)}</div><br>`;
   t+=`<div class="meta">${esc(it.heard_label||"Ultra heard in this clip")}${it.cer!=null?` (CER ${(100*it.cer).toFixed(0)}%)`:""}:</div><div>${esc(it.heard||"(nothing)")}</div>`;
   $("text").innerHTML=t;
-  const qs=$("questions"); qs.innerHTML="";
-  for(const q of (it.role==="listen_excerpts" ? QL : Q)){
-    const opts = q.id==="who" ? it.who : q.opts; if(!opts || !opts.length) continue;
-    const f=document.createElement("fieldset"); f.innerHTML=`<legend>${q.label}</legend>`;
-    for(const o of opts){
-      const x=document.createElement("button"); x.textContent=o;
-      const on=()=> q.multi ? (r[q.id]||[]).includes(o) : r[q.id]===o;
-      x.className=on()?"on":"";
-      x.onclick=()=>{ if(q.multi){const s=new Set(r[q.id]||[]); s.has(o)?s.delete(o):s.add(o); r[q.id]=[...s];} else {r[q.id]= r[q.id]===o?null:o;}
-        for(const y of f.querySelectorAll("button")) y.className="";
-        [...f.querySelectorAll("button")].forEach(y=>{ if(q.multi ? (r[q.id]||[]).includes(y.textContent) : r[q.id]===y.textContent) y.className="on";});
-        save(); };
-      f.appendChild(x);
-    }
-    qs.appendChild(f);
-  }
+  const long = it.role==="listen_excerpts";
+  $("part1").classList.toggle("hidden", !long); $("part1").textContent = long ? "1. "+(it.file_label||"Start of the take") : "";
+  renderQs($("questions"), long ? QL_START : Q, it, r);
+  const hasEnd = long && !!it.end_file;
+  $("endpart").classList.toggle("hidden", !hasEnd); $("overall").classList.toggle("hidden", !long);
+  $("player2").pause();
+  if(hasEnd){ $("part2").textContent="2. "+(it.end_label||"End of the take")+", compare with the start"; $("player2").src="audio/"+encodeURIComponent(it.end_file); }
+  else $("player2").removeAttribute("src");
+  renderQs($("q_end"), hasEnd ? QL_END : [], it, r);
+  renderQs($("q_overall"), long ? QL_ALL : [], it, r);
   $("flag").className=r.flag?"on":""; $("note").value=r.note||""; $("saved").textContent=""; bar();
 }
+// One fieldset of buttons per question; a multi question toggles a list, a single one a value
+// (tapping the chosen answer again clears it). Shared by every question block of the page.
+function renderQs(container, list, it, r){
+  container.innerHTML="";
+  for(const q of list){
+    const opts = q.id==="who" ? it.who : q.opts; if(!opts || !opts.length) continue;
+    const f=document.createElement("fieldset"); f.innerHTML=`<legend>${q.label}</legend>`;
+    const paint=()=>[...f.querySelectorAll("button")].forEach(y=>{ y.className = (q.multi ? (r[q.id]||[]).includes(y.textContent) : r[q.id]===y.textContent) ? "on" : "";});
+    for(const o of opts){
+      const x=document.createElement("button"); x.textContent=o;
+      x.onclick=()=>{ if(q.multi){const s=new Set(r[q.id]||[]); s.has(o)?s.delete(o):s.add(o); r[q.id]=[...s];} else {r[q.id]= r[q.id]===o?null:o;} paint(); save(); };
+      f.appendChild(x);
+    }
+    paint(); container.appendChild(f);
+  }
+}
+// Only one of the two players sounds at a time: starting one pauses the other.
+$("player").onplay=()=>$("player2").pause();
+$("player2").onplay=()=>$("player").pause();
 // One place switches the player, so the "Now playing" label can never disagree with the audio.
 function play(file, label, start=true){$("player").src="audio/"+encodeURIComponent(file); $("playing").textContent=label; if(start) $("player").play().catch(()=>{});}
 // Autoplay choice is remembered per device (localStorage), default on. Compare buttons always play: tapping one means "play this".
@@ -441,11 +491,15 @@ load();
 def make_handler(*, set_by_name: dict[str, Path], items: list[dict], store: Store):
     """Build the request handler class bound to the served sets and one ratings file.
 
-    Every item's `file` (and its compare buttons' files) is `<set name>/<wav name>`,
+    Every item's `file` (and its compare buttons' and `end_file`) is `<set name>/<wav name>`,
     so `/audio/<set name>/<wav name>` resolves through `set_by_name` without ever
     putting an absolute path in the page.
     """
-    files = {item["file"] for item in items} | {c["file"] for item in items for c in item["compare"]}
+    files = (
+        {item["file"] for item in items}
+        | {c["file"] for item in items for c in item["compare"]}
+        | {item["end_file"] for item in items if item.get("end_file")}
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002 (stdlib signature)
@@ -533,6 +587,8 @@ def main(*, set_dirs: tuple[Path, ...], hyps: Path | None, ratings: Path, host: 
             item["file"] = f"{set_name}/{item['file']}"
             for button in item["compare"]:
                 button["file"] = f"{set_name}/{button['file']}"
+            if item.get("end_file"):
+                item["end_file"] = f"{set_name}/{item['end_file']}"
             # Keys stay `<role>/<stem>` for a single set, which keeps the C1 ratings
             # file readable; several sets could collide (same voice in two runs), so
             # those keys carry the set name.
