@@ -18,7 +18,10 @@ case is a transcript a 120 s take could produce, built from one 200-word passage
 - stall: 30 words in the middle never said, must trip the error run too;
 - near spellings (the ar/hi case): one letter wrong in every third word, fails on WER
   (33 pct) but passes once judged on characters (`metric="cer"`), while the loop and
-  the gibberish tail still fail under cer.
+  the gibberish tail still fail under cer;
+- prefixes: the loop take, cut to its first 60 s before the loop starts, passes;
+- degrades: a mumbled last window trips `tail_gap` against clean takes of the same
+  passage, and does not when every clean take of the passage has the same gap.
 
 Last, phone_drop.py (whose CAM++ helpers longform_qc imports) must import with
 longform_qc's own dependency list; that part runs `uv` and needs its cache or network.
@@ -74,6 +77,47 @@ assert "window_cer" in failed(" ".join(gibberish), metric="cer"), failed(" ".joi
 truncated = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
                                    seconds=327.68, budget_seconds=327.68)
 assert longform_qc.gate(truncated) == ["truncated"]
+
+# The prefix tier: the loop take above is clean for its first 150 words. Read at 0.6 s a
+# word, its first 60 s are 100 words, so the prefix passes while the whole take fails.
+def scored(transcript: str) -> longform_qc.TakeScore:
+    return longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=transcript,
+                                  seconds=120.0, budget_seconds=327.68)
+
+
+whole_loop = scored(" ".join(loop))
+prefix_loop = longform_qc.prefix_score(whole_loop, reference=passage, transcript=" ".join(loop),
+                                       upto=60.0, seconds_per_word=0.6)
+assert prefix_loop.upto_words == 100 and prefix_loop.words == 100, prefix_loop
+assert longform_qc.gate(prefix_loop) == [], longform_qc.gate(prefix_loop)
+assert longform_qc.gate(whole_loop) != []
+# The cut is on the ALIGNMENT, so words said after it are not charged as insertions even
+# when the pace guess is off: a clean reading cut at word 100 has no error at all.
+prefix_clean = longform_qc.prefix_score(scored(passage), reference=passage, transcript=passage,
+                                        upto=60.0, seconds_per_word=0.6)
+assert prefix_clean.wer == 0 and prefix_clean.max_bad_run == 0, prefix_clean
+# A take not longer than the cut is its own prefix, verdicts included.
+short = longform_qc.score_text(voice="v", sid="p01", reference=passage, transcript=passage,
+                               seconds=50.0, budget_seconds=327.68)
+short.codes, short.drift = ["loop"], 0.8
+same = longform_qc.prefix_score(short, reference=passage, transcript=passage, upto=60.0,
+                                seconds_per_word=0.25)
+assert same.upto_words == 0 and same.codes == ["loop"] and same.drift == 0.8, same
+
+# `degrades`: a take whose last window is much worse than its first, RELATIVE to the clean
+# takes of the same passage. Mumbled ending: 8 of the last 40 words misheard (window 0.2,
+# whole WER 4 pct), against clean takes whose gap is about 0.
+mumbled = words[:160] + [f"zz{k}" if k % 5 == 0 else w for k, w in enumerate(words[160:])]
+takes = [scored(" ".join(clean)), scored(passage), scored(" ".join(mumbled))]
+longform_qc.set_tail_gaps(takes)
+assert takes[2].head_tail_gap == 0.2 and takes[2].tail_gap > longform_qc.GATES["tail_gap"], takes[2]
+assert longform_qc.gate(takes[2]) == ["degrades"], longform_qc.gate(takes[2])
+assert longform_qc.gate(takes[0]) == [] and longform_qc.gate(takes[1]) == []
+# The same gap on a passage where EVERY clean take has it (a tail full of names) is the
+# passage's, not the voice's, and must not trip.
+alike = [scored(" ".join(mumbled)) for _ in range(3)]
+longform_qc.set_tail_gaps(alike)
+assert all(longform_qc.gate(take) == [] for take in alike), [take.tail_gap for take in alike]
 
 # longform_qc imports phone_drop's CAM++ helpers inside its own PEP 723 env, so phone_drop
 # must import with longform_qc's dependency list alone. It once imported pyloudnorm at the

@@ -24,10 +24,14 @@ candidates  The voices worth trying for one language: the shipped native voices,
             hybrids whose SEMANTIC donor (first parent, which sets articulation and
             stability) is native, and the x_ mixes whose heaviest parent is native.
 score       One row of metrics per take, written to `<run>/longform_qc.jsonl`, plus a
-            per-voice table in `<run>/longform_qc.md`.
+            per-voice table in `<run>/longform_qc.md`. With `--upto 60` (the default)
+            every take is ALSO judged on its first 60 s only, into
+            `<run>/longform_qc_60s.jsonl` / `.md` (see "Prefix tier" below).
 select      The voices with at most N failed takes so far (0 by default), ranked by
             failures then median WER, optionally capped per acoustic donor, written as
-            the next step's ONLY_FILE.
+            the next step's ONLY_FILE. `--upto 60` ranks on the prefix scores instead.
+tiers       Per voice, the share of takes that pass whole and that pass on their first
+            60 s, and the two tiers that follow (`<run>/tiers.json`).
 listen      Head and tail excerpts of the selected voices, handed to `phone_drop.py`
             (loudness-matched, CAM++-ordered) for the phone.
 
@@ -69,8 +73,15 @@ passage word). From it:
   going), a skipper fast. Relative to the run rather than absolute because languages and
   passages differ.
 - `truncated`: the take hit the token budget (it never ended by itself).
-- `drift`: CAM++ cosine between the first and last 20 s. A voice that slides into a
-  different speaker mid-take is unusable for a dataset that labels takes by voice.
+- `drift`: CAM++ cosine between the first and last 15 s (DRIFT_SECONDS). A voice that
+  slides into a different speaker mid-take is unusable for a dataset that labels takes
+  by voice.
+- `head_tail_gap` / `tail_gap`: the last window's error rate minus the first's, and that
+  gap minus the median gap of the clean takes of the same passage (`set_tail_gaps`).
+  The raw gap depends on the passage (a tail full of names reads +0.28 on every clean
+  take, another passage -0.15), so only the relative one is gated, as `degrades`: a take
+  whose articulation slides late without looping (mumbled endings) trips it while its
+  whole-take rates stay under their gates.
 - `codes`: when the take was made with DUMP_CODES=1, the stage-0 semantic track is read
   by `code_loops.py` (next to this file), which catches a collapse or a loop
   without trusting the ASR at all. Missing dumps give no verdict, never a failure.
@@ -85,10 +96,30 @@ on takes passing the WER gates, take CER p95 is 0.04 to 0.07 (en, de, es, it, nl
 0.165 in fr, and the worst-window CER reaches 0.33 to 0.51, so 0.15 / 0.40 is about as
 strict as the WER gates are there, while still rejecting nearly every take those runs
 fail on content (e.g. 123 / 123 in fr, 228 / 234 in en).
+
+Prefix tier
+-----------
+UltiMed clips are at most about 45 s, so a voice that holds for 60 s and derails at 90 s
+is still usable there, while a 120 s take judged whole would reject it. `score --upto 60`
+re-judges every take on its first 60 s, without new audio:
+
+- the text: the passage words a reading reaches in 60 s are estimated from the clean
+  pace of that passage and that voice (`prefix_score`), e.g. 60 s / 0.42 s per word = 143
+  words, and the alignment is cut there (`score_text(upto_words=143)`), so only what was
+  said by then counts;
+- the codes: `code_loops.inspect_dump(max_frames=750)` (60 s x 12.5 Hz), its
+  "truncated" verdict dropped since a cut take has no end by construction;
+- the drift: CAM++ on the first 15 s vs the 15 s ending at 60 s.
+
+A take shorter than 60 s is its own prefix. `tiers` then counts per voice: a voice
+whose whole takes pass at least `--min-rate` (0.7) of the time is `tier_whole`, one that
+only reaches it on prefixes is `tier_60s` (fine for clips up to 60 s). With 5 attempts
+per clip, a pass rate of 0.7 leaves 0.3^5 = 0.2 pct of clips without a good take.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import statistics
@@ -109,8 +140,12 @@ HERE = Path(__file__).resolve().parent
 # short enough that a 15 s loop dominates its window, long enough that one misheard drug
 # name does not (1 error in 40 words is 2.5 pct).
 WINDOW_WORDS = 40
-# Seconds of audio at each end compared for speaker drift.
-DRIFT_SECONDS = 20.0
+# Seconds of audio at each end compared for speaker drift. 15 s rather than 20 so the
+# two ends of a 60 s prefix stay 30 s apart, and still enough speech for CAM++.
+DRIFT_SECONDS = 15.0
+# The prefix tier's cut: UltiMed clips are at most about 45 s, so a voice stable for its
+# first 60 s is usable for them even if it derails later (see "Prefix tier").
+UPTO_SECONDS = 60.0
 # Frames per second of stage 0, to turn the ledger's token budget into seconds.
 FRAME_RATE_HZ = 12.5
 # The server's own ceiling, used when a take was made with max_tokens 0 ("server default").
@@ -127,6 +162,7 @@ GATES = {
     "drift": 0.45,          # CAM++ cosine head vs tail, below = drifted
     "cer": 0.15,            # whole take, CER languages only (see CER_LANGUAGES)
     "window_cer": 0.40,     # worst 40-word window, CER languages only
+    "tail_gap": 0.15,       # last minus first window rate, over the passage's clean median
 }
 
 # Languages gated on character rather than word error rate. On Arabic and Hindi the judge
@@ -162,6 +198,12 @@ class TakeScore:
     metric: str = "wer"
     pace_ratio: float = float("nan")
     drift: float = float("nan")
+    # Last window's rate minus the first's (CER windows when metric is cer), and the same
+    # minus the median of the clean takes of this passage, set by `set_tail_gaps`.
+    head_tail_gap: float = float("nan")
+    tail_gap: float = float("nan")
+    # Passage words judged when the take was cut to a prefix, 0 = judged whole.
+    upto_words: int = 0
     codes: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
 
@@ -354,7 +396,8 @@ def repeat_excess(ref: list[str], hyp: list[str], n: int = 4) -> int:
 
 
 def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds: float,
-               budget_seconds: float, metric: str = "wer") -> TakeScore:
+               budget_seconds: float, metric: str = "wer",
+               upto_words: int | None = None) -> TakeScore:
     """Every transcript-based metric of one take (no audio needed).
 
     Parameters
@@ -369,6 +412,12 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
         The token budget in seconds; a take within 1 s of it never ended by itself.
     metric : str
         "wer" or "cer": which rate the content gates read. Both are always computed.
+    upto_words : int, optional
+        Judge only the first `upto_words` passage words (the prefix tier). The WHOLE
+        transcript is aligned first and the alignment is cut afterwards, so a wrong
+        guess of where the cut falls costs nothing: the words said after it align to
+        passage words after it and are dropped with them, instead of being charged as
+        insertions.
 
     Returns
     -------
@@ -380,6 +429,15 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
 
     ref, hyp = normalise(reference), normalise(transcript)
     ops = align(ref, hyp)
+    cut = upto_words is not None and upto_words < len(ref)
+    if cut:
+        # The ops come in passage order, so this keeps a prefix of them. An insertion
+        # carries the index of the word it precedes, so the ones right before the cut
+        # word stay. Every op but a deletion consumed one transcript word, which gives
+        # how much of the transcript the kept ops cover (char_costs walks both lists).
+        ops = [(op, index) for op, index in ops if index < upto_words]
+        hyp = hyp[:sum(op != "del" for op, _ in ops)]
+        ref = ref[:upto_words]
     errors = sum(op != "ok" for op, _ in ops)
     rates = window_rates(ops, len(ref)) or [float("nan")]
     costs, sizes = char_costs(ref=ref, hyp=hyp, ops=ops), [len(word) for word in ref]
@@ -391,11 +449,16 @@ def score_text(*, voice: str, sid: str, reference: str, transcript: str, seconds
     bad_ops = ops if metric == "wer" else [
         ("near", index) if op == "sub" and 2 * cost <= sizes[index] else (op, index)
         for (op, index), cost in zip(ops, costs)]
+    # The head/tail gap is read on the gated metric's windows, so a Hindi take is not
+    # charged for whisper's spelling variants happening to pile up at one end.
+    gated = char_rates if metric == "cer" else rates
     return TakeScore(voice=voice, sid=sid, seconds=seconds, words=len(ref),
                      wer=errors / max(1, len(ref)), window_wer=max(rates),
                      cer=sum(costs) / max(1, sum(sizes)), window_cer=max(char_rates),
                      metric=metric,
                      head_wer=rates[0], tail_wer=rates[-1],
+                     head_tail_gap=gated[-1] - gated[0],
+                     upto_words=upto_words if cut else 0,
                      max_bad_run=longest_run(bad_ops, ("sub", "ins", "del")),
                      max_ins_run=longest_run(ops, ("ins",)), max_del_run=longest_run(ops, ("del",)),
                      repeat_excess=repeat_excess(ref, hyp),
@@ -442,16 +505,106 @@ def reference_paces(takes: list[TakeScore]) -> dict[str, float]:
     dict
         Passage id -> reference seconds per word.
     """
-    def per_word(take: TakeScore) -> float:
-        return take.seconds / max(1, take.words)
+    return sid_medians(takes, value=lambda take: take.seconds / max(1, take.words))
+
+
+def sid_medians(takes: list[TakeScore], *, value) -> dict[str, float]:
+    """Per passage, the median of `value(take)` over the clean takes (`content_ok`).
+
+    A passage with no clean take falls back to the median over the clean takes of the
+    whole run, then over every take. NaN values are ignored, and a run where every value
+    is NaN gives NaN everywhere.
+
+    >>> def take(sid, gap, wer=0.05):
+    ...     return TakeScore(voice="v", sid=sid, words=100, seconds=40.0, wer=wer, window_wer=wer,
+    ...                      head_wer=wer, tail_wer=wer, max_bad_run=0, max_ins_run=0,
+    ...                      max_del_run=0, repeat_excess=0, truncated=False, head_tail_gap=gap)
+    >>> takes = [take("p01", 0.2), take("p01", 0.3), take("p02", -0.1), take("p03", 0.9, wer=0.8)]
+    >>> medians = sid_medians(takes, value=lambda t: t.head_tail_gap)
+    >>> {sid: round(medians[sid], 2) for sid in sorted(medians)}  # p03 has no clean take
+    {'p01': 0.25, 'p02': -0.1, 'p03': 0.2}
+
+    Parameters
+    ----------
+    takes : list of TakeScore
+        Every scored take of the run (or of its prefixes).
+    value : callable
+        TakeScore -> float, the quantity to take the median of.
+
+    Returns
+    -------
+    dict
+        Passage id -> median.
+    """
+    def values(group: list[TakeScore]) -> list[float]:
+        return [v for v in map(value, group) if v == v]  # v == v drops NaN
 
     clean = [take for take in takes if content_ok(take)]
-    fallback = statistics.median(per_word(take) for take in (clean or takes))
-    references = {}
+    pooled = values(clean) or values(takes)
+    fallback = statistics.median(pooled) if pooled else float("nan")
+    medians = {}
     for sid in {take.sid for take in takes}:
-        paces = [per_word(take) for take in clean if take.sid == sid]
-        references[sid] = statistics.median(paces) if paces else fallback
-    return references
+        own = values([take for take in clean if take.sid == sid])
+        medians[sid] = statistics.median(own) if own else fallback
+    return medians
+
+
+def set_tail_gaps(takes: list[TakeScore]) -> None:
+    """Fill `tail_gap`: each take's head/tail gap over the clean median of its passage.
+
+    In place. Whole takes and prefixes must be passed SEPARATELY, since a prefix's last
+    window is a different stretch of the passage than a whole take's.
+    """
+    medians = sid_medians(takes, value=lambda take: take.head_tail_gap)
+    for take in takes:
+        take.tail_gap = take.head_tail_gap - medians[take.sid]
+
+
+def voice_pace_factors(takes: list[TakeScore]) -> dict[str, float]:
+    """Per voice, how much slower than the run it reads: its median clean `pace_ratio`.
+
+    1.0 for a voice with no clean take (no better guess). Used to place a voice's 60 s
+    cut on the passage: a voice reading 20 pct slower than the median reaches 20 pct
+    fewer words by then.
+    """
+    factors = {}
+    for voice in {take.voice for take in takes}:
+        ratios = [take.pace_ratio for take in takes
+                  if take.voice == voice and content_ok(take) and take.pace_ratio == take.pace_ratio]
+        factors[voice] = statistics.median(ratios) if ratios else 1.0
+    return factors
+
+
+def prefix_score(whole: TakeScore, *, reference: str, transcript: str, upto: float,
+                 seconds_per_word: float) -> TakeScore:
+    """The take judged on its first `upto` seconds only (the prefix tier).
+
+    Parameters
+    ----------
+    whole : TakeScore
+        The take judged whole, `pace_ratio` already set.
+    reference, transcript : str
+        Passage and what the judge heard, as for `score_text`.
+    upto : float
+        Seconds kept.
+    seconds_per_word : float
+        This voice's clean pace on this passage, `reference_paces()[sid]` times its
+        `voice_pace_factors()`: 60 s at 0.42 s per word cuts after 143 words.
+
+    Returns
+    -------
+    TakeScore
+        A copy of `whole` (codes and drift included) when the take is not longer than
+        `upto` or the cut would fall past the passage end; otherwise a fresh text score
+        with `upto_words` set, `pace_ratio` NaN (a cut take has no duration of its own)
+        and `truncated` False, its codes and drift left for `cmd_score` to fill.
+    """
+    words = round(upto / seconds_per_word)
+    if whole.seconds <= upto or words >= whole.words:
+        return TakeScore(**{**asdict(whole), "failed": []})
+    return score_text(voice=whole.voice, sid=whole.sid, reference=reference,
+                      transcript=transcript, seconds=upto, budget_seconds=float("inf"),
+                      metric=whole.metric, upto_words=words)
 
 
 def gate(take: TakeScore) -> list[str]:
@@ -468,6 +621,8 @@ def gate(take: TakeScore) -> list[str]:
         failed.append("fast")
     if take.drift < GATES["drift"]:  # NaN compares False, so a missing value never fails
         failed.append("drift")
+    if take.tail_gap > GATES["tail_gap"]:
+        failed.append("degrades")
     failed += [f"codes:{verdict}" for verdict in take.codes]
     return failed
 
@@ -534,7 +689,9 @@ def cmd_candidates(lang: str, pool: str, out: Path) -> None:
 @click.option("--pool", default="GRID", show_default=True)
 @click.option("--drift/--no-drift", default=True, show_default=True,
               help="Compute the CAM++ head/tail similarity (downloads the model once, CPU).")
-def cmd_score(run: str, pool: str, drift: bool) -> None:
+@click.option("--upto", type=float, default=UPTO_SECONDS, show_default=True,
+              help="Also judge every take on its first N seconds (prefix tier), 0 = off.")
+def cmd_score(run: str, pool: str, drift: bool, upto: float) -> None:
     """Score every transcribed take of a run and write the per-take and per-voice reports."""
     os.environ["CLONING_POOL"] = pool
     sweep = sweep_for(run)
@@ -558,39 +715,90 @@ def cmd_score(run: str, pool: str, drift: bool) -> None:
     references_pace = reference_paces(takes)
     for take in takes:
         take.pace_ratio = (take.seconds / max(1, take.words)) / references_pace[take.sid]
+    set_tail_gaps(takes)
+
+    # The prefixes are scored from the whole takes' paces, so after the loop above. A
+    # take not longer than `upto` comes back as a copy of itself, already holding its
+    # codes and drift once the audio loop below has run, hence `cut` to tell them apart.
+    rows_by_key = {(row["voice"], row["sid"]): row for row in rows}
+    prefixes: list[TakeScore] = []
+    if upto > 0:
+        factors = voice_pace_factors(takes)
+        for take in takes:
+            row = rows_by_key[(take.voice, take.sid)]
+            prefixes.append(prefix_score(
+                take, reference=references[take.sid], transcript=row["transcript"], upto=upto,
+                seconds_per_word=references_pace[take.sid] * factors[take.voice]))
+        set_tail_gaps(prefixes)
 
     code_loops = import_code_loops()
-    rows_by_key = {(row["voice"], row["sid"]): row for row in rows}
     session = None
     if drift:
         from phone_drop import load_campplus
 
         session = load_campplus(None)
-    for take in tqdm(takes, desc=f"audio checks {run}"):
+    for take, prefix in tqdm(itertools.zip_longest(takes, prefixes), total=len(takes),
+                             desc=f"audio checks {run}"):
         row = rows_by_key[(take.voice, take.sid)]
+        wav = sweep.wav_for(take.voice, take.sid, row.get("attempt", 0))
+        cut = prefix is not None and prefix.upto_words > 0
         if row.get("codes"):
-            take.codes = list(code_loops.inspect_dump(sweep.REPO_ROOT / row["codes"]).verdicts)
+            dump = sweep.REPO_ROOT / row["codes"]
+            take.codes = list(code_loops.inspect_dump(dump).verdicts)
+            if cut:
+                # A cut take never reaches its END frame, so "truncated" is a given.
+                frames = round(upto * FRAME_RATE_HZ)
+                prefix.codes = [verdict for verdict in
+                                code_loops.inspect_dump(dump, max_frames=frames).verdicts
+                                if verdict != "truncated"]
         if session is not None:
-            take.drift = head_tail_similarity(
-                session=session, wav=sweep.wav_for(take.voice, take.sid, row.get("attempt", 0)))
+            take.drift = head_tail_similarity(session=session, wav=wav)
+            if cut:
+                prefix.drift = head_tail_similarity(session=session, wav=wav, upto=upto)
         take.failed = gate(take)
+        if prefix is not None:
+            if not cut:
+                prefix.codes, prefix.drift = list(take.codes), take.drift
+            prefix.failed = gate(prefix)
 
-    out = sweep.STAGE_DIR / "longform_qc.jsonl"
+    write_scores(sweep=sweep, run=run, takes=takes, upto=0)
+    if prefixes:
+        write_scores(sweep=sweep, run=run, takes=prefixes, upto=upto)
+
+
+def qc_stem(upto: float) -> str:
+    """File stem of a run's scores: whole takes, or their first `upto` seconds.
+
+    >>> qc_stem(0), qc_stem(60.0), qc_stem(45.5)
+    ('longform_qc', 'longform_qc_60s', 'longform_qc_45.5s')
+    """
+    return "longform_qc" if not upto else f"longform_qc_{upto:g}s"
+
+
+def write_scores(*, sweep, run: str, takes: list[TakeScore], upto: float) -> None:
+    """Write `<run>/<qc_stem>.jsonl` (one row per take) and its per-voice `.md` table."""
+    stem = qc_stem(upto)
+    out = sweep.STAGE_DIR / f"{stem}.jsonl"
     out.write_text("".join(json.dumps(asdict(take), ensure_ascii=False) + "\n"
                            for take in sorted(takes, key=lambda t: (t.voice, t.sid))))
-    report = sweep.STAGE_DIR / "longform_qc.md"
-    report.write_text(voice_table(takes=takes, pool=sweep.load_pool(), run=run))
+    report = sweep.STAGE_DIR / f"{stem}.md"
+    title = run if not upto else f"{run}, first {upto:g} s"
+    report.write_text(voice_table(takes=takes, pool=sweep.load_pool(), run=title))
     logger.success(f"{len(takes)} takes scored -> {out} and {report}")
 
 
-def head_tail_similarity(*, session, wav: Path) -> float:
+def head_tail_similarity(*, session, wav: Path, upto: float | None = None) -> float:
     """CAM++ cosine between the first and the last DRIFT_SECONDS of a take.
 
-    NaN for a take shorter than twice that, where the two ends would overlap.
+    With `upto`, the take is first cut to its first `upto` seconds, so the tail is the
+    DRIFT_SECONDS ending there. NaN for audio shorter than twice DRIFT_SECONDS, where the
+    two ends would overlap.
     """
     from phone_drop import campplus_embedding, mono
 
     samples, rate = mono(wav)
+    if upto is not None:
+        samples = samples[:int(upto * rate)]
     span = int(DRIFT_SECONDS * rate)
     if len(samples) < 2 * span:
         return float("nan")
@@ -631,10 +839,10 @@ def voice_table(*, takes: list[TakeScore], pool: dict, run: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def read_scores(run: str) -> list[dict]:
-    """The per-take rows `score` wrote for a run."""
+def read_scores(run: str, upto: float = 0) -> list[dict]:
+    """The per-take rows `score` wrote for a run, whole takes or `upto`-second prefixes."""
     sweep = sweep_for(run)
-    path = sweep.STAGE_DIR / "longform_qc.jsonl"
+    path = sweep.STAGE_DIR / f"{qc_stem(upto)}.jsonl"
     if not path.is_file():
         raise click.ClickException(f"{path} missing: run `score` first")
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -702,9 +910,11 @@ def rank_voices(rows: list[dict], *, min_takes: int, max_failures: int) -> list[
 @click.option("--per-identity", default=0, show_default=True,
               help="At most N voices per acoustic donor (0 = no cap).")
 @click.option("--header", default="", help="A comment line written first in --out (without the '#').")
+@click.option("--upto", type=float, default=0, show_default=True,
+              help="Rank on the scores of the first N seconds (`score --upto N`), 0 = whole takes.")
 @click.option("--out", required=True, type=click.Path(dir_okay=False, path_type=Path))
 def cmd_select(run: str, pool: str, min_takes: int, max_failures: int, top: int,
-               per_identity: int, header: str, out: Path) -> None:
+               per_identity: int, header: str, upto: float, out: Path) -> None:
     """Write the voices that qualify (see `rank_voices`), most reliable first.
 
     The identity cap is what keeps the short list diverse: without it the top 12 German
@@ -718,7 +928,7 @@ def cmd_select(run: str, pool: str, min_takes: int, max_failures: int, top: int,
     os.environ["CLONING_POOL"] = pool
     sweep = sweep_for(run)
     pool_entries = sweep.load_pool()
-    rows = read_scores(run)
+    rows = read_scores(run, upto)
     chosen: list[str] = []
     identities: Counter = Counter()
     for voice in rank_voices(rows, min_takes=min_takes, max_failures=max_failures):
@@ -732,6 +942,60 @@ def cmd_select(run: str, pool: str, min_takes: int, max_failures: int, top: int,
     lines = ([f"# {header}"] if header else []) + chosen
     out.write_text("".join(f"{line}\n" for line in lines))
     logger.success(f"{len(chosen)} of {len({r['voice'] for r in rows})} voices selected -> {out}")
+
+
+@cli.command("tiers")
+@click.option("--run", required=True)
+@click.option("--pool", default="GRID", show_default=True)
+@click.option("--upto", type=float, default=UPTO_SECONDS, show_default=True,
+              help="The prefix length `score --upto` was run with.")
+@click.option("--min-takes", default=6, show_default=True,
+              help="Takes a voice needs before its rate means anything.")
+@click.option("--min-rate", default=0.7, show_default=True,
+              help="Share of passing takes a voice needs to make a tier.")
+def cmd_tiers(run: str, pool: str, upto: float, min_takes: int, min_rate: float) -> None:
+    """Sort the voices into tiers by how often their takes pass, whole or cut to `upto` s.
+
+    `tier_whole`: at least `min_rate` of the whole takes pass, usable at any length.
+    `tier_<upto>s`: only the prefixes reach that rate, usable for clips up to `upto` s
+    (UltiMed's are at most about 45 s). Written to `<run>/tiers.json` as
+
+        {"upto": 60.0, "min_rate": 0.7, "min_takes": 6,
+         "tier_whole": ["fr_female", ...], "tier_60s": ["h_frm_chf", ...],
+         "rates": {"fr_female": {"whole": [12, 13], "60s": [13, 13]}, ...}}
+
+    where each rate is [passed, scored]. Within a tier, voices go by rate then by takes.
+    """
+    os.environ["CLONING_POOL"] = pool
+    sweep = sweep_for(run)
+    label = f"{upto:g}s"
+    rates: dict[str, dict[str, list[int]]] = {}
+    for key, rows in (("whole", read_scores(run)), (label, read_scores(run, upto))):
+        for row in rows:
+            counts = rates.setdefault(row["voice"], {"whole": [0, 0], label: [0, 0]})[key]
+            counts[0] += not row["failed"]
+            counts[1] += 1
+
+    def rate(voice: str, key: str) -> float:
+        passed, scored = rates[voice][key]
+        return passed / scored if scored >= min_takes else 0.0
+
+    def ranked(key: str, voices) -> list[str]:
+        return sorted(voices, key=lambda v: (-rate(v, key), -rates[v][key][1], v))
+
+    whole = ranked("whole", [v for v in rates if rate(v, "whole") >= min_rate])
+    short = ranked(label, [v for v in rates if v not in whole and rate(v, label) >= min_rate])
+    out = sweep.STAGE_DIR / "tiers.json"
+    out.write_text(json.dumps({"upto": upto, "min_rate": min_rate, "min_takes": min_takes,
+                               "tier_whole": whole, f"tier_{label}": short,
+                               "rates": rates}, indent=1) + "\n")
+    pool_entries = sweep.load_pool()
+    for name, voices in (("whole", whole), (label, short)):
+        click.echo(f"tier {name}: {len(voices)} voices")
+        for voice in voices:
+            cells = "  ".join(f"{key} {p}/{n}" for key, (p, n) in rates[voice].items())
+            click.echo(f"  {voice:<28} {acoustic_donor(pool_entries.get(voice), voice):<16} {cells}")
+    logger.success(f"-> {out}")
 
 
 @cli.command("listen")
