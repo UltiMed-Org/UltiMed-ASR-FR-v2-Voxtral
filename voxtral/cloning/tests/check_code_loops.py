@@ -156,5 +156,15 @@ check("a clip shorter than half a window has no variety verdict",
 check("...and 20 frames of ONE code is still flagged, being pure drone",
       "held" in cl.inspect_dump(write_dump([frame(10)] * 30)).verdicts)
 
+# The prefix tier judges only a take's first 60 s: ordinary speech then a loop must read
+# clean when cut before the loop starts, and still loop when read whole.
+speech_then_loop = write_dump([frame(c) for c in list(range(200, 400)) + [100, 200, 300, 400] * 32])
+whole_take = cl.inspect_dump(speech_then_loop)
+prefix_take = cl.inspect_dump(speech_then_loop, max_frames=200)
+check("max_frames keeps only the first frames", prefix_take.frames == 200, str(prefix_take.frames))
+check("...so a loop after the cut is not seen, while the whole take still loops",
+      prefix_take.loop is None and whole_take.loop is not None,
+      f"prefix {prefix_take.verdicts}, whole {whole_take.verdicts}")
+
 print(f"\n{len(failures)} failed" if failures else "\nall checks passed")
 sys.exit(1 if failures else 0)
