@@ -536,13 +536,21 @@ def detect_loop(track: list[int], *, unit_frames: int = DEFAULT_UNIT_FRAMES,
     return best
 
 
-def inspect_dump(path: str | os.PathLike, **kwargs) -> CodeTake:
+def inspect_dump(path: str | os.PathLike, *, max_frames: int | None = None,
+                 **kwargs) -> CodeTake:
     """`load_dump` + `semantic_track` + `detect_loop`, as one call.
 
     Parameters
     ----------
     path
         The `<tag>.i16` file.
+    max_frames
+        Judge only the first `max_frames` frames (12.5 per second of audio), as if the
+        take had been cut there. Used by the long-take QC to ask "is this voice usable
+        for clips up to 60 s" on a take generated for 120 s: a loop that starts at
+        second 90 must not condemn its first 60 s. A cut take has no END frame, so its
+        `ended` is False and the caller should ignore the "truncated" verdict. None
+        (the default) judges the whole dump.
     **kwargs
         Passed to `detect_loop`.
 
@@ -557,6 +565,10 @@ def inspect_dump(path: str | os.PathLike, **kwargs) -> CodeTake:
         rows = load_dump(path)
     except OSError:
         return CodeTake(frames=0, ended=False, loop=None)
+    if max_frames is not None:
+        # Rows are frames in emission order, so a prefix of rows is the audio's
+        # first max_frames / 12.5 seconds.
+        rows = rows[:max_frames]
     track, ended = semantic_track(rows)
     if not track:
         return CodeTake(frames=0, ended=ended, loop=None)
