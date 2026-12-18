@@ -488,6 +488,43 @@ load();
 """
 
 
+class AudioHandler(BaseHTTPRequestHandler):
+    """Request handler basics shared by the rating pages (this one and drift_calibrate.py)."""
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 (stdlib signature)
+        logger.debug(f"{self.address_string()} {format % args}")
+
+    def send_bytes(self, body: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_ranged(self, data: bytes, content_type: str) -> None:
+        """Send `data` honouring an HTTP Range header (iOS Safari plays no media without it)."""
+        match = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if not match:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Accept-Ranges", "bytes")
+            start, end = 0, len(data) - 1
+        else:
+            first, last = match.groups()
+            if first:
+                start, end = int(first), int(last) if last else len(data) - 1
+            else:  # suffix range: the last N bytes
+                start, end = len(data) - int(last), len(data) - 1
+            end = min(end, len(data) - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        self.wfile.write(data[start : end + 1])
+
+
 def make_handler(*, set_by_name: dict[str, Path], items: list[dict], store: Store):
     """Build the request handler class bound to the served sets and one ratings file.
 
@@ -501,18 +538,7 @@ def make_handler(*, set_by_name: dict[str, Path], items: list[dict], store: Stor
         | {item["end_file"] for item in items if item.get("end_file")}
     )
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:  # noqa: A002 (stdlib signature)
-            logger.debug(f"{self.address_string()} {format % args}")
-
-        def send_bytes(self, body: bytes, content_type: str, status: HTTPStatus = HTTPStatus.OK) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-
+    class Handler(AudioHandler):
         def do_GET(self) -> None:  # noqa: N802 (stdlib name)
             path = unquote(self.path.split("?")[0])
             if path in ("/", "/index.html"):
@@ -523,31 +549,9 @@ def make_handler(*, set_by_name: dict[str, Path], items: list[dict], store: Stor
             elif path.startswith("/audio/") and path[len("/audio/"):] in files:
                 # Only names from the indexes are served, so no path can escape a set dir.
                 set_name, wav_name = path[len("/audio/"):].split("/", 1)
-                self.send_audio(set_by_name[set_name] / wav_name)
+                self.send_ranged((set_by_name[set_name] / wav_name).read_bytes(), "audio/wav")
             else:
                 self.send_bytes(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
-
-        def send_audio(self, wav: Path) -> None:
-            data = wav.read_bytes()
-            match = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
-            if not match:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Accept-Ranges", "bytes")
-                start, end = 0, len(data) - 1
-            else:
-                first, last = match.groups()
-                if first:
-                    start, end = int(first), int(last) if last else len(data) - 1
-                else:  # suffix range: the last N bytes
-                    start, end = len(data) - int(last), len(data) - 1
-                end = min(end, len(data) - 1)
-                self.send_response(HTTPStatus.PARTIAL_CONTENT)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-                self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Type", "audio/wav")
-            self.send_header("Content-Length", str(end - start + 1))
-            self.end_headers()
-            self.wfile.write(data[start : end + 1])
 
         def do_POST(self) -> None:  # noqa: N802 (stdlib name)
             if self.path != "/api/rate":
