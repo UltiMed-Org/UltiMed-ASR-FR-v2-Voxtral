@@ -1,0 +1,72 @@
+# Serves Voxtral-4B-TTS-2603 with the UltiMed voices through vllm-omni 0.22, built from
+# the patched fork (per-request noise seed, cfg_alpha and Euler steps; see patches/).
+# Run ./setup.sh once first: it clones vllm-omni next to this file and applies the
+# patches, and the build below copies that clone into the image.
+#
+#   cp env.example .env      # then edit it (HF_TOKEN while the repo is private)
+#   sudo docker compose up -d --build
+#   uv run client.py --voice fr_julien --text "Bonjour." -o out.wav
+services:
+  voxtral-tts:
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    container_name: voxtral-tts-ultimed
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # The Dockerfile does `COPY --from=vllm-omni`, i.e. this named context, so the
+      # image installs the patched fork rather than the stock vllm_omni of the base image.
+      additional_contexts:
+        vllm-omni: ./vllm-omni
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    image: voxtral-tts-ultimed:0.22.0
+    ports:
+      - "${VOXTRAL_TTS_HOST_PORT:-8003}:8003"
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Weights (about 8 GB) and voices download here through HF_HOME, so they survive
+      # container rebuilds. Must be writable by APP_UID.
+      - ./cache:/cache
+    environment:
+      - HOME=/cache
+      - HF_HOME=/cache/huggingface
+      - XDG_CACHE_HOME=/cache
+      # Read by entrypoint.sh. The model is this repo, so the voices in its params.json
+      # and voice_embedding/ are the ones served.
+      - VOXTRAL_TTS_MODEL=${VOXTRAL_TTS_MODEL:-UltiMed-Org/Voxtral-4B-TTS-2603-UltiMed-voices}
+      # Needed only while the repo is private (or if it becomes gated).
+      - HF_TOKEN=${HF_TOKEN:-}
+      # The settings every voice was selected under: 16 Euler steps, CFG 2.0. Lower
+      # cfg degrades the derived voices faster than Mistral's (usable 1.5 to 2.0).
+      - VOXTRAL_EULER_STEPS=${VOXTRAL_EULER_STEPS:-16}
+      - VOXTRAL_CFG_ALPHA=${VOXTRAL_CFG_ALPHA:-2.0}
+      # Stage 0's GPU share: 0.7 lets both stages fit on a 24 GB card that also drives
+      # a display; 0.8 (upstream) is fine on a dedicated card.
+      - VOXTRAL_GPU_MEM_UTIL=${VOXTRAL_GPU_MEM_UTIL:-0.7}
+      # One 12.5 Hz frame per token: 4096 = 327.68 s per request. The context must hold
+      # the prompt on top of that, hence 6144.
+      - VOXTRAL_MAX_TOKENS=4096
+      - VOXTRAL_MAX_MODEL_LEN=6144
+    shm_size: "8gb"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')\" >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      # First boot downloads the weights and compiles CUDA graphs.
+      start_period: 600s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
