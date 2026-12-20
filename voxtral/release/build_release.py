@@ -401,15 +401,16 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
     kept = [v for v in voices if v.kept]
     others = [v for v in voices if not v.kept]
     speakers = sorted({v.sounds_like for v in kept})
-    text = f"### {LANG_NAMES[lang]} ({len(kept)} voices, {len(speakers)} distinct timbres)\n\n"
+    plural = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")
+    text = f"### {LANG_NAMES[lang]} ({plural(len(kept), 'voice')}, {plural(len(speakers), 'distinct timbre')})\n\n"
     if lang in DEFAULT_ONLY:
         text += ("Only Mistral's own voices ship for this language: the derivation technique did not yield "
                  "voices that read it reliably. Their QC numbers are shown for reference, they are not ranked by the rule.\n\n")
     text += header + "".join(row(v, str(v.rank) if lang not in DEFAULT_ONLY else "-") for v in kept)
     if others:
         text += ("\nMistral voices of this language outside the ranking (still in the model under their original id). "
-                 "The QC funnel gave voices 3, then 6, then 13 takes, so most of these stopped short of the 13 "
-                 "the rule needs rather than failing:\n\n" + header + "".join(row(v, "-") for v in others))
+                 "The QC funnel gave voices 3, then 6, then 13 takes: a voice shown with fewer than 13 was not "
+                 "given all 13 the rule needs, a voice shown with 13 failed at least one:\n\n" + header + "".join(row(v, "-") for v in others))
     return text + "\n"
 
 
@@ -421,6 +422,7 @@ def render_card(*, out: Path, voices: list[Voice], repo_id: str) -> None:
                        for lang in LANGS)
     summary = "\n".join(f"| {LANG_NAMES[lang]} | {sum(1 for v in kept if v.lang == lang)} | "
                         f"{sum(1 for v in derived if v.lang == lang)} | "
+                        f"{sum(1 for v in voices if v.lang == lang and not v.kept)} | "
                         f"{len({v.sounds_like for v in kept if v.lang == lang})} |" for lang in LANGS)
     card = (HERE / "MODEL_CARD.md").read_text()
     for key, value in {"{{REPO_ID}}": repo_id, "{{N_DERIVED}}": str(len(derived)),
@@ -443,8 +445,11 @@ def copy_server(*, out: Path) -> None:
     for patch in sorted((VOXTRAL_DIR / "patches").iterdir()):
         if patch.suffix == ".patch" or patch.name == "README.md":
             shutil.copy2(patch, server / "patches" / patch.name)
+    # Only plain, non-hidden files: a tool-generated folder or dotfile that lands in
+    # release/server/ (editor state, sandbox placeholders, __pycache__) must never ship.
     for extra in sorted((HERE / "server").iterdir()):
-        shutil.copy2(extra, server / extra.name)
+        if extra.is_file() and not extra.name.startswith("."):
+            shutil.copy2(extra, server / extra.name)
 
 
 @click.command()

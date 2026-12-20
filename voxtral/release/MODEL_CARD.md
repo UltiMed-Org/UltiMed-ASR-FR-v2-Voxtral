@@ -28,8 +28,8 @@ tags:
 
 The extra voices are new entries in the voice table only: no weight of the model was trained or changed. Built with Claude Code.
 
-| Language | Voices | of which new | Distinct timbres |
-|---|---:|---:|---:|
+| Language | Ranked voices | of which new | Mistral voices outside the ranking | Distinct timbres (ranked) |
+|---|---:|---:|---:|---:|
 {{SUMMARY_ROWS}}
 
 ## Reliability: how long a take can be
