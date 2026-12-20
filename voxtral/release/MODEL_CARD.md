@@ -207,7 +207,13 @@ To give UltiMed, and anyone else voicing text with Voxtral, more speakers and ac
 
 New voices, not new people. Measured with the CAM++ speaker embeddings used for the timbre check: {{DONOR_EVIDENCE}}. So a new voice has the timbre of its acoustic donor, and the other voice contributes the language and the way of reading it. For example `fr_julien` sounds like Mistral's Arabic male voice reading French the way Mistral's French female voice does: that speaker never spoke French in Mistral's set, and that accent did not exist in it.
 
-The practical limit follows: hybrids can bring each of Mistral's 20 speakers to every language, but cannot create a 21st speaker. Mixes could, in principle, land between speakers, but the one mix that passed the checks still sounds like its heaviest parent.
+The practical limit follows: hybrids can bring each of Mistral's 20 speakers to every language, but cannot create a 21st speaker. Landing between speakers was tried before this release and did not give usable voices:
+
+- **Even blends of two whole voices** (`0.5 * A + 0.5 * B`, also 0.25 and 0.75): the voice does move (a French female / male blend sits at 150 Hz, a pitch no shipped voice has), but a blend of prefixes falls between valid codes and the model hesitates: some takes switch speaker mid-sentence, garble the first word, or come out at a third of the normal level. At 0.25 the second voice is not heard at all.
+- **Blending or transforming only the acoustic codes** while keeping one voice's semantic codes: 24 interpolated voices (t = 0.5 and 1.5 between two voices) were all rejected or heard as one of their parents, and 76 conversions toward another speaker were mostly rejected (50 no, 22 maybe, 4 yes, with clicks, metallic sound and wobble), sounding like "nobody in particular" and recognised as their target once.
+- **Weighted mixes** (0.6 / 0.3 / 0.1, as listed above) stay close to their heaviest parent: the one that passed the checks scores 91% to it.
+
+Without the audio encoder, this checkpoint stays at 20 speakers.
 
 </details>
 
@@ -244,7 +250,7 @@ When a hybrid takes its acoustic codes from a Mistral voice of the same language
 <details>
 <summary><b>Can I add a voice cloned from a recording?</b></summary>
 
-Not with this checkpoint: Mistral did not release the audio encoder that turns a recording into a voice prefix. The tools in [UltiMed-ASR-FR-v2-Voxtral](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-Voxtral) can make more recombinations of the shipped voices.
+Not with this checkpoint: Mistral did not release the audio encoder that turns a recording into a voice prefix. The tools in [UltiMed-ASR-FR-v2-Voxtral](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-Voxtral) can make more recombinations of the shipped voices, which change language and accent but not the speaker (see [Are the voices really new?](#faq)).
 
 </details>
 
