@@ -107,11 +107,13 @@ All measurements below used `cfg_alpha` 2.0 and 16 Euler steps (`n_decoding_step
 
 ## Voices
 
-| Language | Ranked voices | of which new | Mistral voices outside the ranking | Distinct timbres (ranked) |
-|---|---:|---:|---:|---:|
+| Language | Mistral's voices | New voices (this repo) | Total | Ranked | Distinct timbres |
+|---|---:|---:|---:|---:|---:|
 {{SUMMARY_ROWS}}
 
-Each language lists its ranked voices first (best first), then Mistral's voices of that language that are outside the ranking. The columns are explained under [Column meanings](#how-the-voices-were-made).
+"Mistral's voices" are the ones Voxtral ships, "New voices" the ones this repo adds. "Ranked" counts the voices that passed every long-form test (see [How the voices were made](#how-the-voices-were-made)); a Mistral voice that did not stays available, listed after the ranked ones. "Distinct timbres" counts voices that sound like different people (CAM++ similarity under {{SAME_TIMBRE_PCT}}%): within a language almost every new voice brings a timbre that language did not have, but over all languages the count stays at Mistral's {{N_TIMBRES_ALL}} speakers, because each new voice borrows the timbre of one of them.
+
+Each language section below lists its ranked voices first (best first), then Mistral's voices that are outside the ranking. The columns are explained under [Column meanings](#how-the-voices-were-made).
 
 {{LANGUAGE_SECTIONS}}
 

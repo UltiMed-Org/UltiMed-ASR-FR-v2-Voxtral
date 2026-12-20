@@ -677,10 +677,21 @@ def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibra
     by_id = {v.release_id: v for v in voices}
     sections = "".join(language_section(lang=lang, voices=[v for v in voices if v.lang == lang], repo_id=repo_id)
                        for lang in LANGS)
-    summary = "\n".join(f"| {LANG_NAMES[lang]} | {sum(1 for v in kept if v.lang == lang)} | "
-                        f"{sum(1 for v in derived if v.lang == lang)} | "
-                        f"{sum(1 for v in voices if v.lang == lang and not v.kept)} | "
-                        f"{count_timbres([v for v in kept if v.lang == lang])} |" for lang in LANGS)
+    # One row per language, then a totals row. The table answers "how many voices does this
+    # repo add to Mistral's?", e.g. French: 2 shipped + 4 new = 6. `voices` holds every voice
+    # the release serves (ranked ones plus Mistral's unranked ones; the derived voices dropped
+    # as same timbre are already gone). Distinct timbres are counted over all of them, ranked
+    # first, so a Mistral voice and a new voice with its timbre count once. In the totals row
+    # the timbre count is taken over every language at once: a hybrid keeps the timbre of its
+    # acoustic donor, so it stays near 20, which is the "new voices, not new people" point.
+    def summary_row(*, label: str, group: list[Voice]) -> str:
+        n_shipped = sum(1 for v in group if v.shipped)
+        return (f"| {label} | {n_shipped} | {len(group) - n_shipped} | {len(group)} | "
+                f"{sum(1 for v in group if v.kept)} | {count_timbres(group)} |")
+
+    summary = "\n".join([summary_row(label=LANG_NAMES[lang], group=[v for v in voices if v.lang == lang])
+                         for lang in LANGS]
+                        + [summary_row(label="**All languages**", group=voices)])
     dropped_rows = "\n".join(
         f"- {LANG_NAMES[v.lang]}: {v.name} (`{v.internal_id}`), {100 * similarity(v, by_id[v.same_timbre[0]]):.0f}% "
         f"to {by_id[v.same_timbre[0]].name} (`{v.same_timbre[0]}`), which ranked higher"
@@ -697,7 +708,7 @@ def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibra
                        "{{LANGUAGE_SECTIONS}}": sections, "{{SAME_TIMBRE}}": f"{SAME_TIMBRE:g}",
                        "{{SAME_TIMBRE_PCT}}": f"{100 * SAME_TIMBRE:.0f}", "{{TIMBRE_CALIBRATION}}": calibration,
                        "{{TAKE_MEDIAN_PCT}}": f"{100 * take_median:.0f}", "{{DROPPED_ROWS}}": dropped_rows,
-                       "{{N_TIMBRES}}": str(count_timbres(kept)), "{{N_KEPT}}": str(len(kept)),
+                       "{{N_TIMBRES}}": str(count_timbres(kept)), "{{N_TIMBRES_ALL}}": str(count_timbres(voices)), "{{N_KEPT}}": str(len(kept)),
                        "{{SIMILARITY_MATRICES}}": matrices, "{{DONOR_EVIDENCE}}": evidence,
                        "{{VOICES_TOC}}": voices_toc}.items():
         card = card.replace(key, value)
