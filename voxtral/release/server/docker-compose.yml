@@ -40,7 +40,7 @@ services:
       - XDG_CACHE_HOME=/cache
       # Read by entrypoint.sh. The model is this repo, so the voices in its params.json
       # and voice_embedding/ are the ones served.
-      - VOXTRAL_TTS_MODEL=${VOXTRAL_TTS_MODEL:-UltiMed-Org/Voxtral-4B-TTS-2603-extra-voices}
+      - VOXTRAL_TTS_MODEL=${VOXTRAL_TTS_MODEL:-Olicorne/Voxtral-4B-TTS-2603-extra-voices}
       # Needed only while the repo is private (or if it becomes gated).
       - HF_TOKEN=${HF_TOKEN:-}
       # The settings every voice was selected under: 16 Euler steps, CFG 2.0. Lower

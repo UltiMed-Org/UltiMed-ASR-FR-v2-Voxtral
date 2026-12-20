@@ -93,7 +93,7 @@ CACHE_DIR = REPO_ROOT / "cache" / "release_ignore_backups"
 sys.path.insert(0, str(VOXTRAL_DIR / "cloning"))
 import voices_tool  # noqa: E402
 
-DEFAULT_REPO_ID = "UltiMed-Org/Voxtral-4B-TTS-2603-extra-voices"
+DEFAULT_REPO_ID = "Olicorne/Voxtral-4B-TTS-2603-extra-voices"
 # Order of the language sections in the card: French first (UltiMed's language), then
 # by number of kept voices, then the two languages where only the defaults ship.
 LANGS = ["fr", "en", "de", "es", "it", "nl", "pt", "ar", "hi"]
