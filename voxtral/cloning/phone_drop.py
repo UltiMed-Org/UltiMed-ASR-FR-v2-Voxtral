@@ -198,8 +198,19 @@ def level_plan(samples: np.ndarray, rate: int, target: float, ceiling: float) ->
     return {"lufs": lufs, "peak_dbfs": peak, "gain_db": gain, "capped": capped}
 
 
-def load_campplus(model: Path | None):
-    """Open the CAM++ ONNX session, downloading the sherpa-onnx export if needed."""
+def load_campplus(model: Path | None, threads: int = 0):
+    """Open the CAM++ ONNX session, downloading the sherpa-onnx export if needed.
+
+    Parameters
+    ----------
+    model : Path | None
+        Local ONNX file, or None to download the sherpa-onnx export from the Hub.
+    threads : int
+        onnxruntime intra-op threads; 0 keeps its default (one per physical core).
+        Callers that run several sessions in parallel processes pass a small number,
+        otherwise N processes x all cores oversubscribe the CPU: 12 default sessions
+        used 35 cores for 7 min where a few threads each would do the same work.
+    """
     import onnxruntime
 
     if model is None:
@@ -207,7 +218,9 @@ def load_campplus(model: Path | None):
 
         model = Path(hf_hub_download(repo_id=CAMPPLUS_REPO, filename=CAMPPLUS_FILE))
     logger.info(f"CAM++ model: {model.name}")
-    return onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = threads
+    return onnxruntime.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
 
 
 def campplus_embedding(session, samples: np.ndarray, rate: int) -> np.ndarray:
