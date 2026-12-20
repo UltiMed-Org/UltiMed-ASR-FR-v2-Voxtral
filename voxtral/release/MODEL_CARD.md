@@ -52,7 +52,11 @@ tags:
 
 ## What is it
 
-[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) by Mistral AI, **weights unchanged**, with **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total). The extra voices are new entries in the voice table only: no weight of the model was trained or changed, so any vllm-omni setup that serves Voxtral serves this repo.
+[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) is Mistral AI's open-weight, high-quality text-to-speech model. It ships 20 voices over 9 languages (English, French, German, Spanish, Italian, Dutch, Portuguese, Arabic, Hindi), but unevenly: French, for example, gets only 2. Voxtral can clone any voice from a short recording, but the part that does it (the audio encoder that turns a recording into a voice) was never released with the open weights.
+
+This repo uses a few tricks on the 20 shipped voices to get more timbres per language. A voice is a short sequence of audio codes, and those codes can be recombined: for example `fr_julien` speaks French with the timbre of Mistral's Arabic male voice, a speaker that never spoke French in the original set. That gives **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total), useful wherever more speaker diversity helps, typically when generating a whole synthetic speech dataset like [UltiMed](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2).
+
+The **weights are unchanged**: the extra voices are new entries in the voice table only, so any vllm-omni setup that serves Voxtral serves this repo. They are new voices, not new people: each one has the timbre of one of the 20 shipped speakers (see the [FAQ](#faq)).
 
 | | |
 |---|---|
