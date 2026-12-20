@@ -125,6 +125,10 @@ synthesize() {
          ${EULER_STEPS:+EULER_STEPS="${EULER_STEPS}"} \
          "${HERE}/driver.sh"
     "${QC[@]}" score --run "${RUN}" --pool "${POOL}"
+    # tiers.json holds the pass counts build_release.py ranks voices by. It is derived from
+    # the scores, so it is refreshed after every scoring pass: otherwise new takes (e.g. a
+    # deepen from 6 to 13 passages) are scored but the release keeps the old counts.
+    "${QC[@]}" tiers --run "${RUN}" --pool "${POOL}" >/dev/null
 }
 
 # Stop a step whose input list came out empty: driver.sh would otherwise sweep nothing
