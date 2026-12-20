@@ -24,13 +24,66 @@ tags:
 
 # Voxtral-4B-TTS-2603, extra voices
 
-[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) by Mistral AI, unchanged weights, with **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total). They were made to add speaker diversity to the synthetic speech of [UltiMed](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2), a French medical ASR dataset, Every voice kept here passed a strict automatic reliability check on long passages, and within a language each new voice has its own timbre.
+> [!NOTE]
+> **This is part of the UltiMed effort**, open French medical speech recognition:
+> - the **dataset**: [Olicorne/UltiMed-ASR-FR-v2](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2), 3,300+ hours of French medical dictation voiced by Voxtral;
+> - the **finetuned model**: [Olicorne/parakeet-tdt-0.6b-v3-ultra-UltiMed-v2.1-onnx](https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-UltiMed-v2.1-onnx);
+> - the **regex fixes**: [UltiMed-ASR-FR-v2-regex-fixes](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-regex-fixes);
+> - the **TTS harness** these voices were made and tested with: [UltiMed-ASR-FR-v2-Voxtral](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-Voxtral).
+>
+> Every UltiMed repository, dataset and model is listed on [UltiMed-Org](https://github.com/UltiMed-Org).
 
-The extra voices are new entries in the voice table only: no weight of the model was trained or changed. Built with Claude Code.
+*Mistral's Voxtral TTS with {{N_DERIVED}} more voices across 7 languages, each one checked on long passages, plus a client that rerolls takes that loop or drift.*
 
-| Language | Ranked voices | of which new | Mistral voices outside the ranking | Distinct timbres (ranked) |
-|---|---:|---:|---:|---:|
-{{SUMMARY_ROWS}}
+## Contents
+
+- [What is it](#what-is-it)
+- [Why I made it](#why-i-made-it)
+- [Who made it](#who-made-it)
+- [Quick start](#quick-start)
+- [Reliability: how long a take can be](#reliability-how-long-a-take-can-be)
+- [Voices](#voices)
+{{VOICES_TOC}}
+- [How the voices were made](#how-the-voices-were-made)
+- [Usage](#usage)
+- [FAQ](#faq)
+- [License and attribution](#license-and-attribution)
+- [Contact](#contact)
+
+## What is it
+
+[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) by Mistral AI, **weights unchanged**, with **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total). The extra voices are new entries in the voice table only: no weight of the model was trained or changed, so any vllm-omni setup that serves Voxtral serves this repo.
+
+| | |
+|---|---|
+| Base model | [mistralai/Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603), unchanged |
+| New voices | {{N_DERIVED}}, in French, English, German, Spanish, Italian, Dutch and Portuguese |
+| Selection | every new voice read 13 long passages without a single failure on their first 60 s, and within a language each new voice has its own timbre |
+| Samples | 3 x 60 s per voice, playable in this page (`samples/`) |
+| Serving | the docker setup the voices were measured with, and a client that rerolls bad takes (`server/`) |
+| License | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), the base model's |
+
+## Why I made it
+
+[UltiMed](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2) trains speech recognition on French medical dictation voiced by Voxtral, which ships only 2 French voices. Models trained on it write drug names right about 75% of the time on synthetic test audio but only about 50% on a real doctor's voice: the gap is between synthetic and real speech, not in the text. More speakers and accents in the training audio is the cheapest lever on that gap, and accented French is common among doctors. Voxtral's open checkpoint cannot clone a speaker from a recording (no audio encoder is released), so these voices are recombinations of the 20 it ships, kept only when they hold up on long passages.
+
+## Who made it
+
+Made by **Olivier Cornelis** ([olicorne.org](https://olicorne.org), Hugging Face [@Olicorne](https://huggingface.co/Olicorne)), French resident psychiatrist and developer, as part of UltiMed, with [Claude Code](https://claude.com/claude-code). Fully self-funded, no conflicts of interest to declare. Weights and original voices: Mistral AI.
+
+## Quick start
+
+Listen first: every voice has three 60 s samples under [Voices](#voices). Then, on a Linux box with a 24 GB NVIDIA GPU and docker:
+
+```bash
+cd server
+./setup.sh                        # clones vllm-omni v0.22.0 and applies patches/
+cp env.example .env               # set HF_TOKEN while the repo is private
+sudo docker compose up -d --build
+uv run client.py --voice fr_julien --text "Prescription de venlafaxine 75 milligrammes le matin." -o out.wav
+```
+
+Keep each request under about 30 s of speech for reliable takes (see [Reliability](#reliability-how-long-a-take-can-be)).
 
 ## Reliability: how long a take can be
 
@@ -47,6 +100,25 @@ The model has no built-in protection against a take that loops or drifts: the se
 The first take that passes is kept. If none does, the client keeps the least bad one (fewest failed gates, then the least drift) and exits with status 1. A take that passes can still misread a word; only an ASR pass would catch that.
 
 All measurements below used `cfg_alpha` 2.0 and 16 Euler steps (`n_decoding_steps: 16` is set in `params.json`; upstream falls back to 7 without it).
+
+## Voices
+
+| Language | Ranked voices | of which new | Mistral voices outside the ranking | Distinct timbres (ranked) |
+|---|---:|---:|---:|---:|
+{{SUMMARY_ROWS}}
+
+Each language lists its ranked voices first (best first), then Mistral's voices of that language that are outside the ranking. The columns are explained under [Column meanings](#how-the-voices-were-made).
+
+{{LANGUAGE_SECTIONS}}
+
+<details>
+<summary>Timbre similarity matrices (CAM++ cosine, percent)</summary>
+
+Every voice of the release against every other, per language, then all languages together. In bold: {{SAME_TIMBRE_PCT}} and above, the same timbre. As a scale, two takes of one voice score {{TAKE_MEDIAN_PCT}} at the median.
+
+{{SIMILARITY_MATRICES}}
+
+</details>
 
 ## How the voices were made
 
@@ -100,38 +172,95 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 
 </details>
 
-## Voices
-
-{{LANGUAGE_SECTIONS}}
-
-<details>
-<summary>Timbre similarity matrices (CAM++ cosine, percent)</summary>
-
-Every voice of the release against every other, per language, then all languages together. In bold: {{SAME_TIMBRE_PCT}} and above, the same timbre. As a scale, two takes of one voice score {{TAKE_MEDIAN_PCT}} at the median.
-
-{{SIMILARITY_MATRICES}}
-
-</details>
-
 ## Usage
 
 Any `vllm serve {{REPO_ID}} --omni` with vllm-omni works: the voices are ordinary entries of `params.json`, `tekken.json` and `voice_embedding/`. Pick one with the `voice` field of `POST /v1/audio/speech`.
 
 The `server/` folder holds the setup the voices were measured with: the docker image (vllm-omni 0.22.0 plus a small fork that honours per-request `cfg_alpha`, noise seed and Euler steps, which stock vllm-omni silently ignores), its compose file, and `client.py` (the rerolling client described under reliability; `campplus.py` and `code_loops.py` next to it are its speaker-drift and loop detectors, the same code the voices were selected with):
 
+Start it as in the [Quick start](#quick-start). A longer text, with the drift check on and more rerolls:
+
 ```bash
-cd server
-./setup.sh                        # clones vllm-omni v0.22.0 and applies patches/
-cp env.example .env               # set HF_TOKEN while the repo is private
-sudo docker compose up -d --build
-uv run client.py --voice fr_julien --text "Prescription de venlafaxine 75 milligrammes le matin." -o out.wav
 uv run client.py --voice en_emma --text-file note.txt -o note.wav --check-drift --attempts 8
 ```
 
 `voices.json` lists every voice with its language, rank, donors, pass rates and pace.
+
+## FAQ
+
+<details>
+<summary><b>How did you make new voices if Voxtral cannot clone?</b></summary>
+
+A Voxtral voice is a short prefix of audio codes the model reads before the text. Each frame has 1 semantic code (what is said, and how it is articulated) and 36 acoustic codes (how it sounds). A new voice takes the semantic codes of one shipped voice and the acoustic codes of another (a hybrid), or mixes three voices with weights. About 480 candidates per language were tried on short sentences, judged by Whisper, and the survivors read 13 paragraphs of about 2 minutes each, every take checked for errors, loops, pace and speaker drift. Only voices with 13 clean takes out of 13 on their first 60 s were kept, then one per timbre. Details in [How the voices were made](#how-the-voices-were-made), code in [UltiMed-ASR-FR-v2-Voxtral](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-Voxtral).
+
+</details>
+
+<details>
+<summary><b>Why?</b></summary>
+
+To give UltiMed, and anyone else voicing text with Voxtral, more speakers and accents per language than the 20 shipped voices allow, see [Why I made it](#why-i-made-it). French goes from Mistral's 2 voices to the count in the [Voices](#voices) table.
+
+</details>
+
+<details>
+<summary><b>Are the voices really new?</b></summary>
+
+New voices, not new people. Measured with the CAM++ speaker embeddings used for the timbre check: {{DONOR_EVIDENCE}}. So a new voice has the timbre of its acoustic donor, and the other voice contributes the language and the way of reading it. For example `fr_julien` sounds like Mistral's Arabic male voice reading French the way Mistral's French female voice does: that speaker never spoke French in Mistral's set, and that accent did not exist in it.
+
+The practical limit follows: hybrids can bring each of Mistral's 20 speakers to every language, but cannot create a 21st speaker. Mixes could, in principle, land between speakers, but the one mix that passed the checks still sounds like its heaviest parent.
+
+</details>
+
+<details>
+<summary><b>Are they really useful?</b></summary>
+
+For picking a voice: yes, every voice here read 13 long passages cleanly on their first 60 s, which several of Mistral's own voices did not (see each language's "outside the ranking" table), and most languages now have several timbres and accents to choose from.
+
+For training speech recognition, the use they were made for: not measured yet. Whether more synthetic speakers narrow the gap to real voices is what the next UltiMed version tests. Two limits are known: every speaker is still one of Mistral's 20, and synthetic speech, however varied, is not real speech.
+
+</details>
+
+<details>
+<summary><b>Does anything protect against a take that loops or drifts?</b></summary>
+
+Not in the model or the server: a looping take comes back with a 200. `server/client.py` checks every take (length against the voice's pace, loops in the emitted codes, and optionally speaker drift between the first and last 15 s) and asks again with a new seed, up to `--attempts` times, returning the best take. See [Reliability](#reliability-how-long-a-take-can-be).
+
+</details>
+
+<details>
+<summary><b>Why do Arabic and Hindi only have Mistral's voices?</b></summary>
+
+No recombined voice read them reliably enough to pass the checks, so only the shipped voices are listed there.
+
+</details>
+
+<details>
+<summary><b>Why does a new voice have "the same timbre" as one of Mistral's?</b></summary>
+
+When a hybrid takes its acoustic codes from a Mistral voice of the same language, it sounds like that voice with another way of reading. Mistral's voices are never removed, so both stay and the "Same timbre as" column says so. Between two new voices of one language, only the better ranked is kept.
+
+</details>
+
+<details>
+<summary><b>Can I add a voice cloned from a recording?</b></summary>
+
+Not with this checkpoint: Mistral did not release the audio encoder that turns a recording into a voice prefix. The tools in [UltiMed-ASR-FR-v2-Voxtral](https://github.com/UltiMed-Org/UltiMed-ASR-FR-v2-Voxtral) can make more recombinations of the shipped voices.
+
+</details>
+
+<details>
+<summary><b>Can I use it commercially?</b></summary>
+
+No. The base model is CC BY-NC 4.0 and the voices derive from Mistral's reference voices, so the same license applies.
+
+</details>
 
 ## License and attribution
 
 Same license as the base model, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): Mistral states that its reference voices come from datasets such as EARS, CML-TTS, IndicVoices-R and Arabic Natural Audio, and the new voices are recombinations of those references. Weights and original voices: Mistral AI. Serving fork: patches over [vllm-omni](https://github.com/vllm-project/vllm-omni) (Apache-2.0).
 
 You must not use this model in a manner that infringes, misappropriates, or otherwise violates any third party's rights.
+
+## Contact
+
+Open a discussion on this page, or reach out via [olicorne.org](https://olicorne.org).

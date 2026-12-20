@@ -395,6 +395,38 @@ def timbre_calibration(*, voices: list[Voice], per_take: dict[str, list[list[flo
     return text, take_median
 
 
+def donor_evidence(voices: list[Voice]) -> str:
+    """Card sentences on what each donor of a hybrid contributes to its timbre.
+
+    Measured on the voices before any removal, so the same-timbre twins count. Each
+    shipped voice is measured once, in its own language's run. On the December 2026
+    build: two hybrids of one language with the same acoustic donor and different
+    semantic donors are 95 to 100% alike (median 99%), two with different acoustic donors
+    at most 48%, and a hybrid against its semantic donor scores a median 25%, about what
+    two unrelated Mistral speakers score (20%). So the timbre is the acoustic donor's and
+    the semantic donor adds nothing measurable to it, which is what the FAQ "are the
+    voices really new" answer rests on.
+    """
+    import itertools
+
+    shipped = {v.internal_id: v for v in voices if v.shipped}
+    hybrids = [v for v in voices if v.kind == "hybrid"]
+    same_acoustic, other_acoustic = [], []
+    for a, b in itertools.combinations(hybrids, 2):
+        if a.lang == b.lang and a.reads_like != b.reads_like:
+            (same_acoustic if a.sounds_like == b.sounds_like else other_acoustic).append(similarity(a, b))
+    to_acoustic = [similarity(v, shipped[v.sounds_like]) for v in hybrids if v.sounds_like in shipped]
+    to_semantic = [similarity(v, shipped[v.reads_like]) for v in hybrids if v.reads_like in shipped]
+    strangers = [similarity(a, b) for a, b in itertools.combinations(shipped.values(), 2)]
+    pct_ = lambda value: f"{100 * value:.0f}%"
+    return (f"two new voices of one language built on the same acoustic donor but different semantic donors are "
+            f"{pct_(min(same_acoustic))} to {pct_(max(same_acoustic))} alike (median {pct_(statistics.median(same_acoustic))}, "
+            f"{len(same_acoustic)} pairs), while two built on different acoustic donors are at most {pct_(max(other_acoustic))} alike "
+            f"({len(other_acoustic)} pairs). A new voice scores a median {pct_(statistics.median(to_acoustic))} against its acoustic "
+            f"donor and {pct_(statistics.median(to_semantic))} against its semantic donor, about what two unrelated Mistral "
+            f"speakers score ({pct_(statistics.median(strangers))})")
+
+
 def count_timbres(voices: list[Voice]) -> int:
     """Distinct timbres among `voices`: those not the same timbre as one counted before."""
     counted: list[Voice] = []
@@ -596,7 +628,8 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
     others = [v for v in voices if not v.kept]
     n_timbres = count_timbres(kept)
     plural = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")
-    text = f"### {LANG_NAMES[lang]} ({plural(len(kept), 'voice')}, {plural(n_timbres, 'distinct timbre')})\n\n"
+    # Bare language name as heading so the Contents can link it (see render_card).
+    text = f"### {LANG_NAMES[lang]}\n\n{plural(len(kept), 'voice')}, {plural(n_timbres, 'distinct timbre')}.\n\n"
     if lang in DEFAULT_ONLY:
         text += ("Only Mistral's own voices ship for this language: the derivation technique did not yield "
                  "voices that read it reliably. Their QC numbers are shown for reference, they are not ranked by the rule.\n\n")
@@ -606,6 +639,12 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
                  "The QC funnel gave voices 3, then 6, then 13 takes: a voice shown with fewer than 13 was not "
                  "given all 13 the rule needs, a voice shown with 13 failed at least one:\n\n" + header + "".join(row(v, "-") for v in others))
     return text + "\n"
+
+
+def heading_anchor(title: str) -> str:
+    """GitHub-style anchor of a markdown heading, which the Hub uses too: `Portuguese (Brazil)` -> `portuguese-brazil`."""
+    kept = "".join(char for char in title.lower() if char.isalnum() or char in " -")
+    return kept.replace(" ", "-")
 
 
 def similarity_matrix(voices: list[Voice], *, with_lang: bool) -> str:
@@ -631,7 +670,7 @@ def similarity_matrix(voices: list[Voice], *, with_lang: bool) -> str:
 
 
 def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibration: str,
-                take_median: float, repo_id: str) -> None:
+                take_median: float, evidence: str, repo_id: str) -> None:
     """Fill MODEL_CARD.md's placeholders and write README.md."""
     kept = [v for v in voices if v.kept]
     derived = [v for v in kept if not v.shipped]
@@ -649,6 +688,9 @@ def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibra
     matrices = "".join(f"#### {LANG_NAMES[lang]}\n\n" + similarity_matrix([v for v in voices if v.lang == lang], with_lang=False) + "\n"
                        for lang in LANGS)
     matrices += "#### All languages\n\n" + similarity_matrix(voices, with_lang=True)
+    # Contents entries of the language sections: their headings are the bare language name
+    # (counts go on the line below), so the anchor is a stable slug, e.g. `#portuguese-brazil`.
+    voices_toc = "\n".join(f"  - [{LANG_NAMES[lang]}](#{heading_anchor(LANG_NAMES[lang])})" for lang in LANGS)
     card = (HERE / "MODEL_CARD.md").read_text()
     for key, value in {"{{REPO_ID}}": repo_id, "{{N_DERIVED}}": str(len(derived)),
                        "{{N_TOTAL}}": str(20 + len(derived)), "{{SUMMARY_ROWS}}": summary,
@@ -656,7 +698,8 @@ def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibra
                        "{{SAME_TIMBRE_PCT}}": f"{100 * SAME_TIMBRE:.0f}", "{{TIMBRE_CALIBRATION}}": calibration,
                        "{{TAKE_MEDIAN_PCT}}": f"{100 * take_median:.0f}", "{{DROPPED_ROWS}}": dropped_rows,
                        "{{N_TIMBRES}}": str(count_timbres(kept)), "{{N_KEPT}}": str(len(kept)),
-                       "{{SIMILARITY_MATRICES}}": matrices}.items():
+                       "{{SIMILARITY_MATRICES}}": matrices, "{{DONOR_EVIDENCE}}": evidence,
+                       "{{VOICES_TOC}}": voices_toc}.items():
         card = card.replace(key, value)
     if "{{" in card:
         raise SystemExit("MODEL_CARD.md has a placeholder build_release.py does not fill")
@@ -710,6 +753,8 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     per_take = fill_timbre(voices=voices, cache_path=CACHE_DIR / "campplus_cache.json")
     calibration, take_median = timbre_calibration(voices=voices, per_take=per_take)
     logger.info(calibration)
+    evidence = donor_evidence(voices)  # before drop_same_timbre: the twins are the evidence
+    logger.info(evidence)
     dropped = drop_same_timbre(voices=voices)
     voices = [v for v in voices if v not in dropped]
     for lang in LANGS:
@@ -734,7 +779,7 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     gitattributes = Path(os.path.realpath(voices_tool.find_snapshot() / ".gitattributes")).read_text()
     (out / ".gitattributes").write_text(gitattributes.rstrip("\n") + "\n*.mp3 filter=lfs diff=lfs merge=lfs -text\n")
     render_card(out=out, voices=voices, dropped=dropped, calibration=calibration,
-                take_median=take_median, repo_id=repo_id)
+                take_median=take_median, evidence=evidence, repo_id=repo_id)
     logger.success(f"release folder ready: {out}")
 
 
