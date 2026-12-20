@@ -38,7 +38,13 @@ The extra voices are new entries in the voice table only: no weight of the model
 - **Up to 60 s**: okay, this is what every kept voice was checked on (13 of 13 long passages clean on their first 60 s).
 - **Beyond 60 s**: a gamble. Long takes can start looping or drift away from the voice. Split long text into sentences or short paragraphs.
 
-The model has no built-in protection against a take that loops: the server returns it with a 200. `server/client.py` adds one: it compares the take's duration with what the voice's own pace predicts for the text and asks again with a new noise seed when the take is 3 times too long.
+The model has no built-in protection against a take that loops or drifts: the server returns it with a 200. `server/client.py` adds it, without any ASR, and asks again with a new noise seed (up to `--attempts`, default 5) when a take fails one of these gates:
+
+- **Length**: 3 times longer than the voice's own pace predicts for the text (a runaway), cut at its token budget, or, for texts of 10 s and more, outside 0.5x to 2x the predicted length (skipped words, stalls).
+- **Codes** (on by default): the semantic codes the model emitted, which the patched server dumps per request, are checked with the same detector the selection used, which catches a take that drones on a few codes or repeats itself even at a plausible length.
+- **Drift** (`--check-drift`, off by default): on takes of 30 s and more, the CAM++ similarity between the first and last 15 s must stay above 0.45, the selection gate (`--drift-min-seconds`, `--drift-threshold`).
+
+The first take that passes is kept. If none does, the client keeps the least bad one (fewest failed gates, then the least drift) and exits with status 1. A take that passes can still misread a word; only an ASR pass would catch that.
 
 All measurements below used `cfg_alpha` 2.0 and 16 Euler steps (`n_decoding_steps: 16` is set in `params.json`; upstream falls back to 7 without it).
 
@@ -111,7 +117,7 @@ Every voice of the release against every other, per language, then all languages
 
 Any `vllm serve {{REPO_ID}} --omni` with vllm-omni works: the voices are ordinary entries of `params.json`, `tekken.json` and `voice_embedding/`. Pick one with the `voice` field of `POST /v1/audio/speech`.
 
-The `server/` folder holds the setup the voices were measured with: the docker image (vllm-omni 0.22.0 plus a small fork that honours per-request `cfg_alpha`, noise seed and Euler steps, which stock vllm-omni silently ignores), its compose file, and `client.py`:
+The `server/` folder holds the setup the voices were measured with: the docker image (vllm-omni 0.22.0 plus a small fork that honours per-request `cfg_alpha`, noise seed and Euler steps, which stock vllm-omni silently ignores), its compose file, and `client.py` (the rerolling client described under reliability; `campplus.py` and `code_loops.py` next to it are its speaker-drift and loop detectors, the same code the voices were selected with):
 
 ```bash
 cd server
@@ -119,6 +125,7 @@ cd server
 cp env.example .env               # set HF_TOKEN while the repo is private
 sudo docker compose up -d --build
 uv run client.py --voice fr_julien --text "Prescription de venlafaxine 75 milligrammes le matin." -o out.wav
+uv run client.py --voice en_emma --text-file note.txt -o note.wav --check-drift --attempts 8
 ```
 
 `voices.json` lists every voice with its language, rank, donors, pass rates and pace.

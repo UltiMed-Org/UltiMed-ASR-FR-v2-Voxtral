@@ -314,7 +314,7 @@ def timbre_of(wav: str) -> list[float]:
     """Unit-norm CAM++ embedding (192 floats) of TIMBRE_SPAN of one take."""
     global _CAMPPLUS_SESSION
     import soundfile
-    from phone_drop import campplus_embedding, load_campplus  # one CAM++ front-end for every script
+    from campplus import campplus_embedding, load_campplus  # one CAM++ front-end for every script
 
     if _CAMPPLUS_SESSION is None:
         _CAMPPLUS_SESSION = load_campplus(None, threads=TIMBRE_THREADS)
@@ -679,6 +679,11 @@ def copy_server(*, out: Path) -> None:
     for extra in sorted((HERE / "server").iterdir()):
         if extra.is_file() and not extra.name.startswith("."):
             shutil.copy2(extra, server / extra.name)
+    # client.py imports these two from its own folder. Their single home is cloning/, where
+    # the QC and the selection use them, so the client judges takes with the exact code
+    # the voices were selected with instead of a copy that could drift from it.
+    for module in ("campplus.py", "code_loops.py"):
+        shutil.copy2(VOXTRAL_DIR / "cloning" / module, server / module)
 
 
 @click.command()

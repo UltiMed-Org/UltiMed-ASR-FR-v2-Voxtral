@@ -1,4 +1,4 @@
-# Serves Voxtral-4B-TTS-2603 with the UltiMed voices through vllm-omni 0.22, built from
+# Serves Voxtral-4B-TTS-2603 with the extra voices through vllm-omni 0.22, built from
 # the patched fork (per-request noise seed, cfg_alpha and Euler steps; see patches/).
 # Run ./setup.sh once first: it clones vllm-omni next to this file and applies the
 # patches, and the build below copies that clone into the image.
@@ -13,7 +13,7 @@ services:
       options:
         max-size: "50m"
         max-file: "3"
-    container_name: voxtral-tts-ultimed
+    container_name: voxtral-tts-extra-voices
     build:
       context: .
       dockerfile: Dockerfile
@@ -24,7 +24,7 @@ services:
       args:
         APP_UID: ${APP_UID:-1000}
         APP_GID: ${APP_GID:-1000}
-    image: voxtral-tts-ultimed:0.22.0
+    image: voxtral-tts-extra-voices:0.22.0
     ports:
       - "${VOXTRAL_TTS_HOST_PORT:-8003}:8003"
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
@@ -40,7 +40,7 @@ services:
       - XDG_CACHE_HOME=/cache
       # Read by entrypoint.sh. The model is this repo, so the voices in its params.json
       # and voice_embedding/ are the ones served.
-      - VOXTRAL_TTS_MODEL=${VOXTRAL_TTS_MODEL:-UltiMed-Org/Voxtral-4B-TTS-2603-UltiMed-voices}
+      - VOXTRAL_TTS_MODEL=${VOXTRAL_TTS_MODEL:-UltiMed-Org/Voxtral-4B-TTS-2603-extra-voices}
       # Needed only while the repo is private (or if it becomes gated).
       - HF_TOKEN=${HF_TOKEN:-}
       # The settings every voice was selected under: 16 Euler steps, CFG 2.0. Lower
@@ -54,6 +54,11 @@ services:
       # the prompt on top of that, hence 6144.
       - VOXTRAL_MAX_TOKENS=4096
       - VOXTRAL_MAX_MODEL_LEN=6144
+      # The patched server appends each request's semantic codes here when the request
+      # asks for it (extra_params.voxtral_dump_codes). client.py does, reads the dump
+      # back from ./cache/code_dumps on the host to catch loops and drones, then deletes
+      # it. Requests that do not ask write nothing.
+      - VOXTRAL_CODE_DUMP_DIR=/cache/code_dumps
     shm_size: "8gb"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')\" >/dev/null 2>&1"]
