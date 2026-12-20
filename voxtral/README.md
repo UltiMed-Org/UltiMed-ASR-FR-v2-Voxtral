@@ -4,7 +4,7 @@ Voxtral TTS (`mistralai/Voxtral-4B-TTS-2603`) served with vLLM + vllm-omni, plus
 
 Written with Claude Code. Deep documentation lives in `CLAUDE.md` at the repo root; this file is the short version.
 
-TODO: HuggingFace repo id, once the push target is decided.
+The voices that survived the long-form tests are published, ranked per language, as [Olicorne/Voxtral-4B-TTS-2603-extra-voices](https://huggingface.co/Olicorne/Voxtral-4B-TTS-2603-extra-voices), built by `release/build_release.py` (see `release/`).
 
 ## Serving
 
