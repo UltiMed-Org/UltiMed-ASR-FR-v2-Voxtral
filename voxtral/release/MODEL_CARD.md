@@ -22,9 +22,9 @@ tags:
 - ultimed
 ---
 
-# Voxtral-4B-TTS-2603, UltiMed voices
+# Voxtral-4B-TTS-2603, extra voices
 
-[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) by Mistral AI, unchanged weights, with **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total). They were made to add speaker diversity to the synthetic speech of [UltiMed](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2), a French medical ASR dataset, and every voice kept here passed a strict automatic reliability check on long passages.
+[Voxtral-4B-TTS-2603](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603) by Mistral AI, unchanged weights, with **{{N_DERIVED}} extra voices** ({{N_TOTAL}} in total). They were made to add speaker diversity to the synthetic speech of [UltiMed](https://huggingface.co/datasets/Olicorne/UltiMed-ASR-FR-v2), a French medical ASR dataset, Every voice kept here passed a strict automatic reliability check on long passages, and within a language each new voice has its own timbre.
 
 The extra voices are new entries in the voice table only: no weight of the model was trained or changed. Built with Claude Code.
 
@@ -52,7 +52,20 @@ A Voxtral voice is a short prefix of audio codes (37 per 12.5 Hz frame: 1 semant
 - **Hybrid `h_<a>_<b>`**: semantic codes of voice *a*, acoustic codes of voice *b*. The speaker identity lives in the acoustic codes, so the hybrid **sounds like *b*** while it inherits *a*'s articulation and language. For example `fr_julien` is fr_female's codes with ar_male's acoustic codes: a male voice that reads French like fr_female.
 - **Mix `x_<a>_<b>_<c>`**: a weighted mix (0.6 / 0.3 / 0.1) of three voices, dominated by the first.
 
-Because the identity follows the acoustic donor, two voices sharing it (for example `fr_julien` and `fr_mathieu`, both ar_male acoustics) are close in timbre: count them as one speaker for diversity purposes. The "distinct timbres" column counts acoustic donors.
+Because the identity follows the acoustic donor, two voices sharing it (for example `fr_julien` and `fr_mathieu`, both ar_male acoustics) sound like the same speaker. The next section measures this and keeps one of them.
+
+</details>
+
+<details>
+<summary>Distinct timbres: one new voice per speaker</summary>
+
+Each voice's timbre is the mean [CAM++](https://huggingface.co/csukuangfj/speaker-embedding-models) speaker embedding of its long takes (seconds 5 to 55 of each). Two voices count as the **same timbre** when the cosine similarity of those embeddings is at least {{SAME_TIMBRE}}. The threshold comes from the data: {{TIMBRE_CALIBRATION}}
+
+Within a language, a new voice that has the same timbre as a better-ranked new voice is removed, since it adds no new speaker. Mistral's voices always stay; when one of them shares its timbre with a new voice, both stay and the "Same timbre as" column says so. Removed:
+
+{{DROPPED_ROWS}}
+
+Across languages, timbres repeat on purpose: a hybrid gives one shipped speaker a new language, so `fr_julien` (French) and the English, Spanish or Dutch voices built on ar_male's acoustics sound like one person. The release has {{N_TIMBRES}} distinct timbres over its {{N_KEPT}} ranked voices.
 
 </details>
 
@@ -76,6 +89,7 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 - **Whole pass**: the same for the complete take (about 2 minutes): higher means the voice holds longer.
 - **Median WER (60 s)**: Whisper large-v3 turbo against the text read, on the 60 s prefixes. Part of it is the judge, not the voice (numbers written as words, proper names).
 - **Pitch**: median F0 over 30 s of one clean take.
+- **Same timbre as**: the other voices of the language whose CAM++ similarity is at least {{SAME_TIMBRE}}, with it in percent.
 - **Samples**: the first 60 s of the 3 cleanest takes. Their texts are in `samples/metadata.csv`.
 
 </details>
@@ -83,6 +97,15 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 ## Voices
 
 {{LANGUAGE_SECTIONS}}
+
+<details>
+<summary>Timbre similarity matrices (CAM++ cosine, percent)</summary>
+
+Every voice of the release against every other, per language, then all languages together. In bold: {{SAME_TIMBRE_PCT}} and above, the same timbre. As a scale, two takes of one voice score {{TAKE_MEDIAN_PCT}} at the median.
+
+{{SIMILARITY_MATRICES}}
+
+</details>
 
 ## Usage
 

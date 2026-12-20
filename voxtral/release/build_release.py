@@ -1,9 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["click", "loguru", "librosa", "soundfile", "numpy", "tqdm"]
+# dependencies = ["click", "loguru", "librosa", "soundfile", "numpy", "scipy", "tqdm",
+#                 "onnxruntime", "kaldi-native-fbank", "huggingface_hub", "pyloudnorm"]
 # ///
-"""Assemble the Hugging Face release folder of Voxtral-4B-TTS-2603 with the UltiMed voices.
+"""Assemble the Hugging Face release folder of Voxtral-4B-TTS-2603 with extra voices.
 
 Written with Claude Code. Run it from anywhere:
 
@@ -24,10 +25,12 @@ What it reads (all produced by the Track D long-take QC, see `voxtral/cloning/lo
   holding only the 20 voices Mistral shipped (plus `n_decoding_steps: 16`, see below).
 - `voxtral/release/voice_names.json`: the display name of each kept derived voice.
 
-What it writes, into `cache/release_ignore_backups/<repo name>/` (one folder ready for
-`hf upload --private`):
+What it writes, into `<ASR projects root>/<repo name>/`, i.e. next to this repo's
+checkout (a git repo of its own, the local copy of the HF repo, ready for
+`hf upload --private`). Caches that survive rebuilds (pitch, CAM++ embeddings) stay in
+`cache/release_ignore_backups/`:
 
-    consolidated.safetensors   hardlink of the snapshot's weights (copy if cross-device)
+    consolidated.safetensors   symlink to the snapshot's weights (git-ignored, see link_weights)
     params.json, tekken.json   the shipped configs plus every kept voice registered
     voice_embedding/*.pt       the 20 shipped voices + the kept derived ones
     voices.json                per-voice metadata (language, rank, donors, pass rates, pace)
@@ -41,6 +44,15 @@ the gates on their first 60 s. Ranking within a language: whole-take pass rate (
 past 60 s the voice holds), then median WER of the 60 s prefixes. Arabic and Hindi keep
 only Mistral's default voices, because the derivation technique did not produce usable
 voices there (user decision).
+
+Distinct timbres (user decision): within a language, a derived voice is dropped when it
+sounds like the same speaker as a better-ranked derived voice, judged by the cosine
+between their mean CAM++ speaker embeddings (SAME_TIMBRE). Mistral's own voices are never
+dropped; when one shares its timbre with a derived voice both stay and the card says so.
+The threshold is calibrated on the data itself, e.g. on the December 2026 build: the 20
+shipped voices, distinct speakers by construction, are at most 0.61 apart, while voices
+sharing an acoustic donor are at least 0.74 alike (median 0.93, as close as two takes of
+one voice), so 0.65 sits in the gap.
 
 `n_decoding_steps: 16` in params.json: upstream ships no such key and vllm-omni then falls
 back to 7 Euler steps; this repo's entrypoint injects 16 and every QC take was made at 16
@@ -71,13 +83,17 @@ HERE = Path(__file__).resolve().parent
 VOXTRAL_DIR = HERE.parent
 REPO_ROOT = VOXTRAL_DIR.parent
 CLONING_CACHE = REPO_ROOT / "cache" / "cloning"
+# The release folder lives next to the other model repos of the ASR projects (the parent
+# of this repo's checkout), the caches stay in this repo's ignored cache.
+ASR_ROOT = REPO_ROOT.parent
+CACHE_DIR = REPO_ROOT / "cache" / "release_ignore_backups"
 
 # voices_tool owns the three-file voice registration rules (the .pt, params.json's
 # {name: index}, tekken.json's {name: N}); importing it keeps those rules in one place.
 sys.path.insert(0, str(VOXTRAL_DIR / "cloning"))
 import voices_tool  # noqa: E402
 
-DEFAULT_REPO_ID = "UltiMed-Org/Voxtral-4B-TTS-2603-UltiMed-voices"
+DEFAULT_REPO_ID = "UltiMed-Org/Voxtral-4B-TTS-2603-extra-voices"
 # Order of the language sections in the card: French first (UltiMed's language), then
 # by number of kept voices, then the two languages where only the defaults ship.
 LANGS = ["fr", "en", "de", "es", "it", "nl", "pt", "ar", "hi"]
@@ -95,6 +111,12 @@ FADE_SECONDS = 0.5
 MP3_BITRATE = "64k"
 # Pitch is measured on this many seconds of one clean take, enough for a stable median.
 F0_SECONDS = 30.0
+# CAM++ cosine at or above which two voices count as the same timbre (see the docstring).
+SAME_TIMBRE = 0.65
+# Span of each take fed to CAM++: skips the onset and stays inside the 60 s the rule checks.
+TIMBRE_SPAN = (5.0, 55.0)
+# CAM++ worker processes and onnxruntime threads each: 6 x 4 keeps the box usable.
+TIMBRE_WORKERS, TIMBRE_THREADS = 6, 4
 
 
 @dataclass
@@ -121,6 +143,11 @@ class Voice:
     words_per_second: float = float("nan")
     f0_hz: float = float("nan")
     sample_sids: list[str] = field(default_factory=list)
+    # Release ids of the voices of the same language at or above SAME_TIMBRE, most alike first.
+    same_timbre: list[str] = field(default_factory=list)
+    # Unit-norm mean CAM++ embedding over the voice's takes (192 floats). Working data
+    # only: left out of voices.json.
+    timbre: list[float] = field(default_factory=list, repr=False)
 
 
 def shipped_lang(voice: str) -> str:
@@ -279,22 +306,169 @@ def fill_f0(*, voices: list[Voice], cache_path: Path) -> None:
             voice.f0_hz = cache[f"{voice.lang}/{voice.internal_id}/{voice.sample_sids[0]}"]
 
 
-def link_or_copy(*, source: Path, target: Path) -> None:
-    """Hardlink `source` (symlinks resolved) to `target`, copying when across devices.
+# Each spawned CAM++ worker opens its onnxruntime session once, on its first take.
+_CAMPPLUS_SESSION = None
 
-    A hardlink makes the 8 GB of weights free on disk and is safe because nothing ever
-    writes to the blob; a symlink would not survive `hf upload` of the folder.
+
+def timbre_of(wav: str) -> list[float]:
+    """Unit-norm CAM++ embedding (192 floats) of TIMBRE_SPAN of one take."""
+    global _CAMPPLUS_SESSION
+    import soundfile
+    from phone_drop import campplus_embedding, load_campplus  # one CAM++ front-end for every script
+
+    if _CAMPPLUS_SESSION is None:
+        _CAMPPLUS_SESSION = load_campplus(None, threads=TIMBRE_THREADS)
+    audio, rate = soundfile.read(wav, dtype="float32", always_2d=True)
+    start, end = TIMBRE_SPAN
+    return campplus_embedding(_CAMPPLUS_SESSION, audio.mean(axis=1)[int(start * rate):int(end * rate)], rate).tolist()
+
+
+def fill_timbre(*, voices: list[Voice], cache_path: Path) -> dict[str, list[list[float]]]:
+    """Set every voice's `timbre`: the normalized mean of its takes' CAM++ embeddings.
+
+    Every long take of the voice counts (13 for a kept voice), so one odd take weighs
+    1 / 13. The per-take embeddings are cached under `<lang>/<voice>/<sid>` like the pitch,
+    so a rebuild after new takes (e.g. `longform.sh <lang> deepen`) embeds only those.
+
+    Returns
+    -------
+    dict[str, list[list[float]]]
+        Release id -> per-take embeddings, for the calibration numbers of the card.
+    """
+    import numpy as np
+
+    cache = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
+    takes: dict[str, list[str]] = {}
+    todo = {}
+    for voice in voices:
+        wav_dir = CLONING_CACHE / f"LONG_{voice.lang}" / "wav" / voice.internal_id
+        keys = []
+        for wav in sorted(wav_dir.glob("p*.wav")):
+            key = f"{voice.lang}/{voice.internal_id}/{wav.stem}"
+            keys.append(key)
+            if key not in cache:
+                todo[key] = str(wav)
+        takes[voice.release_id] = keys
+    if todo:
+        logger.info(f"CAM++ of {len(todo)} takes (cached in {cache_path.name})")
+        # spawn for the same reason as fill_f0; the cache is saved every 20 results.
+        with ProcessPoolExecutor(max_workers=TIMBRE_WORKERS,
+                                 mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = {pool.submit(timbre_of, wav): key for key, wav in todo.items()}
+            for done, future in enumerate(tqdm(as_completed(futures), total=len(futures), desc="CAM++"), start=1):
+                cache[futures[future]] = future.result()
+                if done % 20 == 0 or done == len(futures):
+                    cache_path.write_text(json.dumps(cache) + "\n")
+    for voice in voices:
+        if not takes[voice.release_id]:
+            raise SystemExit(f"{voice.release_id}: no long take to measure its timbre")
+        mean = np.mean([cache[key] for key in takes[voice.release_id]], axis=0)
+        voice.timbre = (mean / np.linalg.norm(mean)).tolist()
+    return {release_id: [cache[key] for key in keys] for release_id, keys in takes.items()}
+
+
+def timbre_calibration(*, voices: list[Voice], per_take: dict[str, list[list[float]]]) -> tuple[str, float]:
+    """Card sentence backing SAME_TIMBRE with this build's numbers, and the take median.
+
+    Three reference populations, all from the voices before any removal: Mistral's 20
+    voices against each other (distinct speakers by construction), derived voices
+    sharing an acoustic donor (the same speaker by construction, see the card's method),
+    and two takes of one voice (the noise floor of the measure).
+    """
+    import itertools
+    import numpy as np
+
+    shipped = [v for v in voices if v.shipped]
+    distinct = [similarity(a, b) for a, b in itertools.combinations(shipped, 2)]
+    same_donor = [similarity(a, b) for a, b in itertools.combinations(voices, 2)
+                  if a.sounds_like == b.sounds_like and a.sounds_like]
+    within = [float(np.dot(x, y)) for takes in per_take.values()
+              for x, y in itertools.combinations(takes, 2)]
+    take_median = statistics.median(within)
+    text = (f"Mistral's {len(shipped)} voices, all different speakers, are at most {100 * max(distinct):.0f}% alike "
+            f"(median {100 * statistics.median(distinct):.0f}%), while two voices sharing an acoustic donor, the same "
+            f"speaker by construction, are at least {100 * min(same_donor):.0f}% alike (median "
+            f"{100 * statistics.median(same_donor):.0f}%, against {100 * take_median:.0f}% for two takes of one voice). "
+            f"{100 * SAME_TIMBRE:.0f}% falls between the two.")
+    if not max(distinct) < SAME_TIMBRE <= min(same_donor):
+        logger.warning(f"SAME_TIMBRE {SAME_TIMBRE} no longer separates the populations: {text}")
+    return text, take_median
+
+
+def count_timbres(voices: list[Voice]) -> int:
+    """Distinct timbres among `voices`: those not the same timbre as one counted before."""
+    counted: list[Voice] = []
+    for voice in voices:
+        if all(similarity(voice, other) < SAME_TIMBRE for other in counted):
+            counted.append(voice)
+    return len(counted)
+
+
+def similarity(a: Voice, b: Voice) -> float:
+    """CAM++ cosine of two voices' timbres (both unit-norm, so a dot product)."""
+    return float(sum(x * y for x, y in zip(a.timbre, b.timbre)))
+
+
+def drop_same_timbre(*, voices: list[Voice]) -> list[Voice]:
+    """Keep one derived voice per timbre within each language, re-rank, fill `same_timbre`.
+
+    Walks a language's kept voices in rank order: a derived voice whose timbre is at or
+    above SAME_TIMBRE to an already retained derived voice is dropped, since it adds no
+    new speaker, e.g. French Sophie (0.99 to Claire, both sound like the same donor) goes
+    and Claire, better ranked, stays. Mistral's voices are never dropped and never cause
+    a drop (user decision): when one matches a derived voice both stay, and `same_timbre`
+    (every other voice of the language at or above the threshold, most alike first) lets
+    the card say so.
+
+    Parameters
+    ----------
+    voices : list[Voice]
+        Every voice, modified in place: ranks and `same_timbre` of the survivors.
+
+    Returns
+    -------
+    list[Voice]
+        The dropped voices, each with `same_timbre` = [the retained voice it duplicates].
+        The caller removes them from the release.
+    """
+    dropped = []
+    for lang in LANGS:
+        retained: list[Voice] = []
+        for voice in [v for v in voices if v.lang == lang and v.kept]:
+            if voice.shipped:
+                continue
+            twin = max(retained, key=lambda other: similarity(voice, other), default=None)
+            if twin is not None and similarity(voice, twin) >= SAME_TIMBRE:
+                voice.kept, voice.rank, voice.same_timbre = False, 0, [twin.release_id]
+                dropped.append(voice)
+            else:
+                retained.append(voice)
+        survivors = [v for v in voices if v.lang == lang and v.kept]
+        for rank, voice in enumerate(survivors, start=1):
+            voice.rank = rank
+        group = [v for v in voices if v.lang == lang and v not in dropped]
+        for voice in group:
+            peers = sorted(((similarity(voice, other), other.release_id) for other in group
+                            if other is not voice), reverse=True)
+            voice.same_timbre = [release_id for score, release_id in peers if score >= SAME_TIMBRE]
+    return dropped
+
+
+def link_weights(*, source: Path, target: Path) -> None:
+    """Point `target` at the snapshot's weights with a symlink (symlinks in `source` resolved).
+
+    A symlink, not a hardlink or a copy, because the release folder sits in a
+    Syncthing-synced tree: a hardlink is a regular 8 GB file to Syncthing and would be
+    synced to every device, a symlink is synced as a link. `hf upload` follows it (the
+    folder walk uses `Path.is_file`, which follows symlinks) and uploads the real file.
+    The release repo's .gitignore keeps the link out of its own git history.
     """
     real = Path(os.path.realpath(source))
-    if target.exists():
-        if target.stat().st_ino == real.stat().st_ino or target.stat().st_size == real.stat().st_size:
-            return
+    if target.is_symlink() and Path(os.path.realpath(target)) == real:
+        return
+    if target.exists() or target.is_symlink():
         target.unlink()
-    try:
-        os.link(real, target)
-    except OSError:
-        logger.warning(f"cannot hardlink {real.name}, copying it instead")
-        shutil.copyfile(real, target)
+    target.symlink_to(real)
 
 
 def write_registry(*, out: Path, snapshot: Path, voices: list[Voice]) -> None:
@@ -312,7 +486,7 @@ def write_registry(*, out: Path, snapshot: Path, voices: list[Voice]) -> None:
     if params["multimodal"]["audio_model_args"]["acoustic_transformer_args"].get("n_decoding_steps") != 16:
         raise SystemExit("backup params.json lacks n_decoding_steps 16, see the module docstring")
 
-    link_or_copy(source=snapshot / "consolidated.safetensors", target=out / "consolidated.safetensors")
+    link_weights(source=snapshot / "consolidated.safetensors", target=out / "consolidated.safetensors")
     embedding_dir = out / "voice_embedding"
     if embedding_dir.exists():
         shutil.rmtree(embedding_dir)  # rebuilt from scratch, see the docstring
@@ -359,9 +533,25 @@ def write_samples(*, out: Path, voices: list[Voice]) -> None:
             jobs.append((run / "wav" / voice.internal_id / f"{sid}.wav", out / rel))
             rows.append({"file_name": rel, "voice": voice.release_id, "language": voice.lang,
                          "passage": sid, "passage_text": texts[sid]})
+    # make_sample skips existing files, so mp3s of voices no longer in the release (or of
+    # a sample whose take changed rank) are removed here instead of shipping stale.
+    # A file name stays the same when a voice's sample k comes from another take after a
+    # rebuild (new takes reorder the cleanest ones), so the previous metadata.csv tells
+    # which mp3s now stand for a different passage and must be cut again.
+    metadata = out / "samples" / "metadata.csv"
+    if metadata.is_file():
+        with open(metadata, newline="") as handle:
+            before = {row["file_name"]: row["passage"] for row in csv.DictReader(handle)}
+        for row in rows:
+            if before.get(row["file_name"], row["passage"]) != row["passage"]:
+                (out / row["file_name"]).unlink(missing_ok=True)
+    wanted = {mp3 for _, mp3 in jobs}
+    for stale in sorted(set((out / "samples").glob("*/*.mp3")) - wanted):
+        stale.unlink()
+        logger.info(f"removed stale sample {stale.relative_to(out)}")
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         list(pool.map(make_sample, jobs))
-    with open(out / "samples" / "metadata.csv", "w", newline="") as handle:
+    with open(metadata, "w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -391,18 +581,22 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
                         for k in range(1, len(voice.sample_sids) + 1))
 
     metric = "CER" if lang in {"ar", "hi"} else "WER"
-    header = (f"| Rank | Voice id | Name | How it was made | Pitch | 60 s pass | Whole pass | Median {metric} (60 s) | Samples (first 60 s) |\n"
-              "|---:|---|---|---|---:|---:|---:|---:|---|\n")
+    header = (f"| Rank | Voice id | Name | How it was made | Same timbre as | Pitch | 60 s pass | Whole pass | Median {metric} (60 s) | Samples (first 60 s) |\n"
+              "|---:|---|---|---|---|---:|---:|---:|---:|---|\n")
+    by_id = {v.release_id: v for v in voices}
+
+    def twins(voice: Voice) -> str:
+        return ", ".join(f"`{rid}` {100 * similarity(voice, by_id[rid]):.0f}%" for rid in voice.same_timbre) or "-"
 
     def row(voice: Voice, rank: str) -> str:
-        return (f"| {rank} | `{voice.release_id}` | {voice.name} | {recipe_of(voice)} | {voice.f0_hz:.0f} Hz | "
+        return (f"| {rank} | `{voice.release_id}` | {voice.name} | {recipe_of(voice)} | {twins(voice)} | {voice.f0_hz:.0f} Hz | "
                 f"{pct(voice.pass_60s)} | {pct(voice.pass_whole)} | {100 * voice.median_error_60s:.1f}% | {players(voice)} |\n")
 
     kept = [v for v in voices if v.kept]
     others = [v for v in voices if not v.kept]
-    speakers = sorted({v.sounds_like for v in kept})
+    n_timbres = count_timbres(kept)
     plural = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")
-    text = f"### {LANG_NAMES[lang]} ({plural(len(kept), 'voice')}, {plural(len(speakers), 'distinct timbre')})\n\n"
+    text = f"### {LANG_NAMES[lang]} ({plural(len(kept), 'voice')}, {plural(n_timbres, 'distinct timbre')})\n\n"
     if lang in DEFAULT_ONLY:
         text += ("Only Mistral's own voices ship for this language: the derivation technique did not yield "
                  "voices that read it reliably. Their QC numbers are shown for reference, they are not ranked by the rule.\n\n")
@@ -414,20 +608,55 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
     return text + "\n"
 
 
-def render_card(*, out: Path, voices: list[Voice], repo_id: str) -> None:
+def similarity_matrix(voices: list[Voice], *, with_lang: bool) -> str:
+    """Markdown table of the CAM++ similarity (percent) of every pair of `voices`.
+
+    Columns are numbered and rows say who each number is, so an 80-voice table stays
+    narrow enough to scroll; values at or above SAME_TIMBRE are bold.
+    """
+    def label(k: int, voice: Voice) -> str:
+        return f"{k}. {voice.name}" + (f" ({voice.lang})" if with_lang else "")
+
+    def cell(a: Voice, b: Voice) -> str:
+        if a is b:
+            return "-"
+        value = similarity(a, b)
+        return f"**{100 * value:.0f}**" if value >= SAME_TIMBRE else f"{100 * value:.0f}"
+
+    text = "| | " + " | ".join(str(k) for k in range(1, len(voices) + 1)) + " |\n"
+    text += "|---|" + "---:|" * len(voices) + "\n"
+    for k, voice in enumerate(voices, start=1):
+        text += f"| {label(k, voice)} | " + " | ".join(cell(voice, other) for other in voices) + " |\n"
+    return text
+
+
+def render_card(*, out: Path, voices: list[Voice], dropped: list[Voice], calibration: str,
+                take_median: float, repo_id: str) -> None:
     """Fill MODEL_CARD.md's placeholders and write README.md."""
     kept = [v for v in voices if v.kept]
     derived = [v for v in kept if not v.shipped]
+    by_id = {v.release_id: v for v in voices}
     sections = "".join(language_section(lang=lang, voices=[v for v in voices if v.lang == lang], repo_id=repo_id)
                        for lang in LANGS)
     summary = "\n".join(f"| {LANG_NAMES[lang]} | {sum(1 for v in kept if v.lang == lang)} | "
                         f"{sum(1 for v in derived if v.lang == lang)} | "
                         f"{sum(1 for v in voices if v.lang == lang and not v.kept)} | "
-                        f"{len({v.sounds_like for v in kept if v.lang == lang})} |" for lang in LANGS)
+                        f"{count_timbres([v for v in kept if v.lang == lang])} |" for lang in LANGS)
+    dropped_rows = "\n".join(
+        f"- {LANG_NAMES[v.lang]}: {v.name} (`{v.internal_id}`), {100 * similarity(v, by_id[v.same_timbre[0]]):.0f}% "
+        f"to {by_id[v.same_timbre[0]].name} (`{v.same_timbre[0]}`), which ranked higher"
+        for v in dropped) or "- none"
+    matrices = "".join(f"#### {LANG_NAMES[lang]}\n\n" + similarity_matrix([v for v in voices if v.lang == lang], with_lang=False) + "\n"
+                       for lang in LANGS)
+    matrices += "#### All languages\n\n" + similarity_matrix(voices, with_lang=True)
     card = (HERE / "MODEL_CARD.md").read_text()
     for key, value in {"{{REPO_ID}}": repo_id, "{{N_DERIVED}}": str(len(derived)),
                        "{{N_TOTAL}}": str(20 + len(derived)), "{{SUMMARY_ROWS}}": summary,
-                       "{{LANGUAGE_SECTIONS}}": sections}.items():
+                       "{{LANGUAGE_SECTIONS}}": sections, "{{SAME_TIMBRE}}": f"{SAME_TIMBRE:g}",
+                       "{{SAME_TIMBRE_PCT}}": f"{100 * SAME_TIMBRE:.0f}", "{{TIMBRE_CALIBRATION}}": calibration,
+                       "{{TAKE_MEDIAN_PCT}}": f"{100 * take_median:.0f}", "{{DROPPED_ROWS}}": dropped_rows,
+                       "{{N_TIMBRES}}": str(count_timbres(kept)), "{{N_KEPT}}": str(len(kept)),
+                       "{{SIMILARITY_MATRICES}}": matrices}.items():
         card = card.replace(key, value)
     if "{{" in card:
         raise SystemExit("MODEL_CARD.md has a placeholder build_release.py does not fill")
@@ -454,8 +683,8 @@ def copy_server(*, out: Path) -> None:
 
 @click.command()
 @click.option("--repo-id", default=DEFAULT_REPO_ID, show_default=True, help="HF repo the card links samples to.")
-@click.option("--out-root", default=REPO_ROOT / "cache" / "release_ignore_backups", show_default=True,
-              type=click.Path(file_okay=False, path_type=Path))
+@click.option("--out-root", default=ASR_ROOT, show_default=True, type=click.Path(file_okay=False, path_type=Path),
+              help="Parent of the release folder (the folder is named after the repo).")
 @click.option("--dry-run", is_flag=True, help="Print the ranking and write nothing.")
 def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     """Build the release folder, see the module docstring."""
@@ -472,15 +701,22 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     unused = set(names) - {v.internal_id for v in voices if not v.shipped}
     if unused:
         logger.warning(f"names given to voices that are not kept: {sorted(unused)}")
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    per_take = fill_timbre(voices=voices, cache_path=CACHE_DIR / "campplus_cache.json")
+    calibration, take_median = timbre_calibration(voices=voices, per_take=per_take)
+    logger.info(calibration)
+    dropped = drop_same_timbre(voices=voices)
+    voices = [v for v in voices if v not in dropped]
     for lang in LANGS:
         kept = [v for v in voices if v.lang == lang and v.kept]
         click.echo(f"{lang}: " + ", ".join(f"{v.rank}.{v.release_id}" for v in kept))
+    click.echo("dropped, same timbre: " + ", ".join(f"{v.release_id}~{v.same_timbre[0]}" for v in dropped))
     if dry_run:
         return
 
     out = out_root / repo_id.split("/")[-1]
     out.mkdir(parents=True, exist_ok=True)
-    fill_f0(voices=voices, cache_path=out_root / "f0_cache.json")
+    fill_f0(voices=voices, cache_path=CACHE_DIR / "f0_cache.json")
     write_registry(out=out, snapshot=voices_tool.find_snapshot(), voices=voices)
     write_samples(out=out, voices=voices)
     copy_server(out=out)
@@ -488,11 +724,12 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
         # NaN (no measurement, e.g. a Mistral voice never long-take tested) becomes null:
         # json.dumps would write a bare NaN, which strict JSON parsers refuse.
         {v.release_id: {key: (None if isinstance(value, float) and math.isnan(value) else value)
-                        for key, value in asdict(v).items() if key != "release_id"}
+                        for key, value in asdict(v).items() if key not in ("release_id", "timbre")}
          for v in voices}, indent=1, ensure_ascii=False, allow_nan=False) + "\n")
     gitattributes = Path(os.path.realpath(voices_tool.find_snapshot() / ".gitattributes")).read_text()
     (out / ".gitattributes").write_text(gitattributes.rstrip("\n") + "\n*.mp3 filter=lfs diff=lfs merge=lfs -text\n")
-    render_card(out=out, voices=voices, repo_id=repo_id)
+    render_card(out=out, voices=voices, dropped=dropped, calibration=calibration,
+                take_median=take_median, repo_id=repo_id)
     logger.success(f"release folder ready: {out}")
 
 
