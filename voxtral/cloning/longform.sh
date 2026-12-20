@@ -6,6 +6,7 @@
 #   ./voxtral/cloning/longform.sh fr confirm   # screen survivors, 6 passages
 #   ./voxtral/cloning/longform.sh fr stress    # best 12, 13 passages
 #   ./voxtral/cloning/longform.sh fr listen    # best 8, head + tail excerpts to the phone
+#   ./voxtral/cloning/longform.sh fr deepen    # the voices of deepen_voices.txt, 13 passages
 #   ./voxtral/cloning/longform.sh fr all       # screen, confirm, stress, listen in a row,
 #                                              # skipping steps already done
 #   ./voxtral/cloning/longform_all.sh          # `all` for every language, then free the GPU
@@ -60,7 +61,7 @@ REPO_ROOT="$(cd "${HERE}/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 usage() {
-    echo "usage: $0 {en|fr|de|es|it|nl|pt|ar|hi} {screen|confirm|stress|listen|all}" >&2
+    echo "usage: $0 {en|fr|de|es|it|nl|pt|ar|hi} {screen|confirm|stress|listen|deepen|all}" >&2
     exit 2
 }
 [[ $# -eq 2 ]] || usage
@@ -186,8 +187,20 @@ step_listen() {
     echo "== listen: ${BOITE_DE_DEPOT_DIR}/voxtral_${RUN} (report: ${STAGE_DIR}/longform_qc.md)"
 }
 
+# Hand-picked voices taken to the full 13 passages, outside the funnel's caps. The stress
+# step keeps the best 12 and at most 3 per acoustic donor, so a voice that never failed a
+# take can still stop at 6 passages because 12 others ranked higher. When such a voice
+# brings a timbre the language has not got yet, it is worth its 7 missing takes: list it
+# (one name per line, `#` lines ignored) in <run>/deepen_voices.txt. Takes already in the
+# ledger are skipped, so only the missing passages are synthesized.
+step_deepen() {
+    need_voices "${STAGE_DIR}/deepen_voices.txt"
+    synthesize "${STAGE_DIR}/deepen_voices.txt" "${STRESS_DEPTH}"
+}
+
 case "${STEP}" in
     screen)  step_screen ;;
+    deepen)  step_deepen ;;
     confirm) step_confirm ;;
     stress)  step_stress ;;
     listen)  step_listen ;;
