@@ -75,7 +75,6 @@ from __future__ import annotations
 import csv
 import json
 import shutil
-from math import gcd
 from pathlib import Path
 
 import click
@@ -83,15 +82,11 @@ import numpy as np
 import soundfile
 from loguru import logger
 from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
-from scipy.signal import resample_poly
 from scipy.spatial.distance import squareform
 
-# sherpa-onnx's export of the multilingual CAM++; parakeet_web defaults to the
-# same file (`app/ui/src/lib/diarizationModels.js`), so both projects judge
-# speakers with one model.
-CAMPPLUS_REPO = "csukuangfj/speaker-embedding-models"
-CAMPPLUS_FILE = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-CAMPPLUS_RATE = 16000
+# CAM++ (model choice, front-end) lives in campplus.py, shared with the QC, the release
+# build and the release client; re-exported here for the callers that import it from here.
+from campplus import CAMPPLUS_FILE, CAMPPLUS_RATE, CAMPPLUS_REPO, campplus_embedding, load_campplus  # noqa: E402,F401
 
 # -23 LUFS (the EBU R128 broadcast level) leaves 22 dB of headroom under the
 # -1 dBFS ceiling. Voxtral renders measured on C1 have a crest factor (sample
@@ -196,68 +191,6 @@ def level_plan(samples: np.ndarray, rate: int, target: float, ceiling: float) ->
     if capped:
         gain = ceiling - peak
     return {"lufs": lufs, "peak_dbfs": peak, "gain_db": gain, "capped": capped}
-
-
-def load_campplus(model: Path | None, threads: int = 0):
-    """Open the CAM++ ONNX session, downloading the sherpa-onnx export if needed.
-
-    Parameters
-    ----------
-    model : Path | None
-        Local ONNX file, or None to download the sherpa-onnx export from the Hub.
-    threads : int
-        onnxruntime intra-op threads; 0 keeps its default (one per physical core).
-        Callers that run several sessions in parallel processes pass a small number,
-        otherwise N processes x all cores oversubscribe the CPU: 12 default sessions
-        used 35 cores for 7 min where a few threads each would do the same work.
-    """
-    import onnxruntime
-
-    if model is None:
-        from huggingface_hub import hf_hub_download
-
-        model = Path(hf_hub_download(repo_id=CAMPPLUS_REPO, filename=CAMPPLUS_FILE))
-    logger.info(f"CAM++ model: {model.name}")
-    options = onnxruntime.SessionOptions()
-    options.intra_op_num_threads = threads
-    return onnxruntime.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
-
-
-def campplus_embedding(session, samples: np.ndarray, rate: int) -> np.ndarray:
-    """Embed one clip with CAM++, front-end identical to sherpa-onnx.
-
-    Parameters
-    ----------
-    session : onnxruntime.InferenceSession
-        From `load_campplus`.
-    samples : np.ndarray
-        Mono float samples in [-1, 1].
-    rate : int
-        Their sample rate (resampled to 16 kHz here).
-
-    Returns
-    -------
-    np.ndarray
-        Unit-norm (192,) embedding.
-    """
-    import kaldi_native_fbank as knf
-
-    if rate != CAMPPLUS_RATE:
-        # Polyphase resampling: 24 kHz -> 16 kHz is up 2 / down 3.
-        common = gcd(rate, CAMPPLUS_RATE)
-        samples = resample_poly(samples, CAMPPLUS_RATE // common, rate // common)
-    opts = knf.FbankOptions()
-    opts.frame_opts.samp_freq = CAMPPLUS_RATE
-    opts.frame_opts.dither = 0.0
-    opts.mel_opts.num_bins = 80
-    fbank = knf.OnlineFbank(opts)
-    fbank.accept_waveform(CAMPPLUS_RATE, samples.astype(np.float32).tolist())
-    fbank.input_finished()
-    feats = np.stack([fbank.get_frame(i) for i in range(fbank.num_frames_ready)])
-    feats = feats - feats.mean(axis=0, keepdims=True)
-    (embedding,) = session.run(None, {"x": feats[None].astype(np.float32)})
-    vector = embedding[0].astype(np.float64)
-    return vector / np.linalg.norm(vector)
 
 
 def voice_order(embeddings: np.ndarray, same_speaker: float) -> tuple[list[int], list[int]]:

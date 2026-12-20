@@ -140,9 +140,9 @@ HERE = Path(__file__).resolve().parent
 # short enough that a 15 s loop dominates its window, long enough that one misheard drug
 # name does not (1 error in 40 words is 2.5 pct).
 WINDOW_WORDS = 40
-# Seconds of audio at each end compared for speaker drift. 15 s rather than 20 so the
-# two ends of a 60 s prefix stay 30 s apart, and still enough speech for CAM++.
-DRIFT_SECONDS = 15.0
+# Seconds of audio at each end compared for speaker drift, and the cosine under which a
+# take counts as drifted: both live in campplus.py, which the release client shares.
+from campplus import DRIFT_GATE, DRIFT_SECONDS  # noqa: E402
 # The prefix tier's cut: UltiMed clips are at most about 45 s, so a voice stable for its
 # first 60 s is usable for them even if it derails later (see "Prefix tier").
 UPTO_SECONDS = 60.0
@@ -159,7 +159,7 @@ GATES = {
     "repeat_excess": 6,     # extra occurrences of repeated 4-grams
     "pace_high": 1.5,       # x the run's median seconds per word on this passage
     "pace_low": 0.6,
-    "drift": 0.45,          # CAM++ cosine head vs tail, below = drifted
+    "drift": DRIFT_GATE,    # CAM++ cosine head vs tail, below = drifted
     "cer": 0.15,            # whole take, CER languages only (see CER_LANGUAGES)
     "window_cer": 0.40,     # worst 40-word window, CER languages only
     "tail_gap": 0.15,       # last minus first window rate, over the passage's clean median
@@ -734,7 +734,7 @@ def cmd_score(run: str, pool: str, drift: bool, upto: float) -> None:
     code_loops = import_code_loops()
     session = None
     if drift:
-        from phone_drop import load_campplus
+        from campplus import load_campplus
 
         session = load_campplus(None)
     for take, prefix in tqdm(itertools.zip_longest(takes, prefixes), total=len(takes),
@@ -792,19 +792,16 @@ def head_tail_similarity(*, session, wav: Path, upto: float | None = None) -> fl
 
     With `upto`, the take is first cut to its first `upto` seconds, so the tail is the
     DRIFT_SECONDS ending there. NaN for audio shorter than twice DRIFT_SECONDS, where the
-    two ends would overlap.
+    two ends would overlap. The measure itself is `campplus.head_tail_similarity`, the
+    same function the release client rerolls drifted takes with.
     """
-    from phone_drop import campplus_embedding, mono
+    from campplus import head_tail_similarity as similarity
+    from phone_drop import mono
 
     samples, rate = mono(wav)
     if upto is not None:
         samples = samples[:int(upto * rate)]
-    span = int(DRIFT_SECONDS * rate)
-    if len(samples) < 2 * span:
-        return float("nan")
-    head = campplus_embedding(session, samples[:span], rate)
-    tail = campplus_embedding(session, samples[-span:], rate)
-    return round(float(head @ tail), 4)
+    return similarity(session=session, samples=samples, rate=rate, span_seconds=DRIFT_SECONDS)
 
 
 def voice_table(*, takes: list[TakeScore], pool: dict, run: str) -> str:
