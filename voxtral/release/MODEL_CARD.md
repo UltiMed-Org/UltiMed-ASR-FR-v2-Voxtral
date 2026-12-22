@@ -33,7 +33,7 @@ tags:
 >
 > Every UltiMed repository, dataset and model is listed on [UltiMed-Org](https://github.com/UltiMed-Org).
 
-*Mistral's Voxtral TTS with {{N_DERIVED}} more voices across 7 languages, each one checked on long passages, plus a client that rerolls takes that loop or drift.*
+*Mistral's Voxtral TTS with {{N_DERIVED}} more voices across 7 languages, each one checked on long passages, plus a client that rerolls takes that loop, drift or sound unnatural.*
 
 ## Contents
 
@@ -100,8 +100,9 @@ The model has no built-in protection against a take that loops or drifts: the se
 - **Length**: 3 times longer than the voice's own pace predicts for the text (a runaway), cut at its token budget, or, for texts of 10 s and more, outside 0.5x to 2x the predicted length (skipped words, stalls).
 - **Codes** (on by default): the semantic codes the model emitted, which the patched server dumps per request, are checked with the same detector the selection used, which catches a take that drones on a few codes or repeats itself even at a plausible length.
 - **Drift** (`--check-drift`, off by default): on takes of 30 s and more, the CAM++ similarity between the first and last 15 s must stay above 0.45, the selection gate (`--drift-min-seconds`, `--drift-threshold`).
+- **Naturalness** (on by default, `--no-check-utmos` to skip): [UTMOS22 strong](https://github.com/tarepan/SpeechMOS), a predicted listener score from 1 to 5, must reach 3.3 (`--utmos-threshold`). Some takes come out with a faint static or a flat delivery that no other gate sees. The threshold was set by ear on 675 short French Voxtral clips, where UTMOS ranked the takes as a listener did. UTMOS was trained on English listening tests, so in other languages a whole language can sit a bit higher or lower. The score also drops as the scored clip grows (one 60 s French take: 3.23 in 5 s windows, 2.68 whole), so takes are scored in 5 s windows, the length the threshold was set on. The model (103 M parameters, a 392 MB download through `torch.hub` on first use) runs at about 220x realtime in 0.55 GB of VRAM on an RTX 3090 Ti, or about 28x realtime on 8 CPU threads (`--utmos-device`, `--utmos-threads`); it makes the client depend on torch.
 
-The first take that passes is kept. If none does, the client keeps the least bad one (fewest failed gates, then the least drift) and exits with status 1. A take that passes can still misread a word; only an ASR pass would catch that.
+The first take that passes is kept. If none does, the client keeps the least bad one (fewest failed length or code gates, then one that did not drift, then the highest UTMOS, then the least drift) and exits with status 1. Example: 5 takes that all pass the length and code gates but score UTMOS 2.9, 3.2, 3.0, 2.5 and 3.1: the 3.2 one is written. A take that passes can still misread a word; only an ASR pass would catch that.
 
 All measurements below used `cfg_alpha` 2.0 and 16 Euler steps (`n_decoding_steps: 16` is set in `params.json`; upstream falls back to 7 without it).
 
@@ -174,7 +175,7 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 - **Median WER (60 s)**: Whisper large-v3 turbo against the text read, on the 60 s prefixes. Part of it is the judge, not the voice (numbers written as words, proper names).
 - **Pitch**: median F0 over 30 s of one clean take.
 - **Same timbre as**: the other voices of the language whose CAM++ similarity is at least {{SAME_TIMBRE}}, with it in percent.
-- **Samples**: the first 60 s of the 3 cleanest takes. Their texts are in `samples/metadata.csv`.
+- **Samples**: the first 60 s of the 3 cleanest takes. Their texts and UTMOS scores are in `samples/metadata.csv`. A sample whose UTMOS was under 3.3 was drawn again with `client.py` (same voice, the opening sentences of the same passage, up to 6 takes) and replaced when the new take scored higher.
 
 </details>
 
@@ -182,7 +183,7 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 
 Any `vllm serve {{REPO_ID}} --omni` with vllm-omni works: the voices are ordinary entries of `params.json`, `tekken.json` and `voice_embedding/`. Pick one with the `voice` field of `POST /v1/audio/speech`.
 
-The `server/` folder holds the setup the voices were measured with: the docker image (vllm-omni 0.22.0 plus a small fork that honours per-request `cfg_alpha`, noise seed and Euler steps, which stock vllm-omni silently ignores), its compose file, and `client.py` (the rerolling client described under reliability; `campplus.py` and `code_loops.py` next to it are its speaker-drift and loop detectors, the same code the voices were selected with):
+The `server/` folder holds the setup the voices were measured with: the docker image (vllm-omni 0.22.0 plus a small fork that honours per-request `cfg_alpha`, noise seed and Euler steps, which stock vllm-omni silently ignores), its compose file, and `client.py` (the rerolling client described under reliability; `campplus.py` and `code_loops.py` next to it are its speaker-drift and loop detectors, the same code the voices were selected with; UTMOS comes from `torch.hub`):
 
 Start it as in the [Quick start](#quick-start). A longer text, with the drift check on and more rerolls:
 
@@ -233,9 +234,9 @@ For training speech recognition, the use they were made for: not measured yet. W
 </details>
 
 <details>
-<summary><b>Does anything protect against a take that loops or drifts?</b></summary>
+<summary><b>Does anything protect against a take that loops, drifts or sounds bad?</b></summary>
 
-Not in the model or the server: a looping take comes back with a 200. `server/client.py` checks every take (length against the voice's pace, loops in the emitted codes, and optionally speaker drift between the first and last 15 s) and asks again with a new seed, up to `--attempts` times, returning the best take. See [Reliability](#reliability-how-long-a-take-can-be).
+Not in the model or the server: a looping take comes back with a 200. `server/client.py` checks every take (length against the voice's pace, loops in the emitted codes, naturalness with UTMOS22, and optionally speaker drift between the first and last 15 s) and asks again with a new seed, up to `--attempts` times, returning the best take. See [Reliability](#reliability-how-long-a-take-can-be).
 
 </details>
 
