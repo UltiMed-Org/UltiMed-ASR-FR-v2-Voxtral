@@ -1,7 +1,8 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["click", "loguru", "numpy", "scipy", "onnxruntime", "kaldi-native-fbank", "huggingface_hub"]
+# dependencies = ["click", "loguru", "numpy", "scipy", "onnxruntime", "kaldi-native-fbank", "huggingface_hub",
+#                 "torch", "torchaudio"]
 # ///
 """Offline tests for release/server/client.py: the gates that decide a reroll.
 
@@ -9,7 +10,8 @@ Run: `uv run voxtral/release/tests/check_client.py` (same dependency list as the
 client, so this also proves the client and the two modules it imports from
 voxtral/cloning/ load in the client's own environment). No server, no GPU, no model
 download: the drift gate's CAM++ call is covered by the QC's own tests, only its
-"too short to judge" rule is checked here.
+"too short to judge" rule is checked here, and UTMOS is replaced by a stub that returns
+scripted scores (the real model is a 392 MB download).
 
 Pinned properties, each with the concrete numbers of the client docstring's example
 (fr_julien, about 2.6 words/s, 100 words, expected about 38 s):
@@ -20,9 +22,13 @@ Pinned properties, each with the concrete numbers of the client docstring's exam
 2. Code gate: a dump where the model droned on one code for 16 s fails with
    `codes:collapse` and `codes:held`, a varied dump that ended passes, and a missing
    dump gives None (no verdict, never a failure). The dump is deleted once read.
-3. Least-bad choice when every take failed: fewest non-drift failures first, then the
-   highest drift similarity.
+3. Least-bad choice when every take failed: fewest hard failures first, then a take
+   that did not drift, then the highest UTMOS, then the highest drift similarity.
 4. Wav decoding round-trips 16-bit PCM, and drift is NaN under 2 x 15 s.
+5. UTMOS gate through `reroll` with a fake server: a 2.9 take is rerolled and the 3.5
+   one kept; when all takes score under 3.3 the best scored one is returned with
+   passed=False; with the gate off the model is never loaded; the model is loaded
+   once for many takes; a 12 s clip is scored in 3 windows of 4 s.
 
 Written with Claude Code.
 """
@@ -86,16 +92,77 @@ assert min([unmeasured_long, too_long], key=client.Take.badness) is unmeasured_l
 
 # 4. Wav decoding and the drift length rule.
 rate = 24000
-tone = (0.5 * np.sin(2 * np.pi * 220 * np.arange(rate) / rate) * 32767).astype("<i2")
-buffer = io.BytesIO()
-with wave.open(buffer, "wb") as w:
-    w.setnchannels(1)
-    w.setsampwidth(2)
-    w.setframerate(rate)
-    w.writeframes(tone.tobytes())
-samples, decoded_rate = client.decode_wav(payload=buffer.getvalue())
+
+
+def make_wav(*, seconds: float) -> bytes:
+    """A 220 Hz tone at half scale as a 16-bit mono wav, like the server's answers."""
+    n = int(seconds * rate)
+    tone = (0.5 * np.sin(2 * np.pi * 220 * np.arange(n) / rate) * 32767).astype("<i2")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(tone.tobytes())
+    return buffer.getvalue()
+
+
+samples, decoded_rate = client.decode_wav(payload=make_wav(seconds=1.0))
 assert decoded_rate == rate and samples.shape == (rate,) and abs(samples.max() - 0.5) < 1e-3
 # 29 s < 2 x 15 s: NaN before any model is touched (session=None would fail otherwise).
 assert math.isnan(client.head_tail_similarity(session=None, samples=np.zeros(29 * rate), rate=rate))
+
+# 5. UTMOS gate. The fake server answers 38 s tones (100 words at 2.6 w/s: no duration
+# gate trips) and the stub scorer returns the scripted scores in order.
+loads = []
+
+
+def fake_load_utmos(*, device: str, threads: int) -> tuple[object, str]:
+    loads.append(device)
+    return "stub model", "cpu"
+
+
+def scripted(scores: list[float]):
+    remaining = iter(scores)
+    return lambda *, model, device, samples, rate: next(remaining)
+
+
+client.load_utmos = fake_load_utmos
+client.synthesize = lambda **kwargs: make_wav(seconds=38.0)
+words = " ".join(["mot"] * 100)
+reroll_args = dict(url="unused", text=words, voice="fr_julien", words_per_second=2.6, attempts=6,
+                   seed=10, cfg_alpha=2.0, euler_steps=16, timeout=1.0)
+
+client.utmos_score = scripted([2.9, 3.5, 4.0])
+gates = client.Gates()
+take, passed = client.reroll(**reroll_args, gates=gates)
+assert passed and take.seed == 11 and take.utmos == 3.5 and take.failures == [], take
+assert loads == ["auto"], "the model loads once, on the first take"
+
+# Every take under 3.3: the best scored one comes back, flagged as failed.
+client.utmos_score = scripted([2.9, 3.2, 3.0, 2.5, 3.1, 2.8])
+take, passed = client.reroll(**reroll_args, gates=gates)
+assert not passed and take.seed == 11 and take.utmos == 3.2 and take.failures == ["utmos"], take
+assert loads == ["auto"], "a second reroll with the same Gates reuses the loaded model"
+
+# Gate off: the first take passes and nothing is loaded or scored.
+loads.clear()
+client.utmos_score = scripted([])  # would raise StopIteration if called
+take, passed = client.reroll(**reroll_args, gates=client.Gates(utmos_threshold=None))
+assert passed and take.seed == 10 and math.isnan(take.utmos) and loads == []
+
+# Ranking: a sound take that only failed utmos beats a drifted one, and the higher UTMOS wins.
+buzzy = client.Take(seed=5, payload=b"", seconds=40, stretch=1.0, utmos=2.9, failures=["utmos"])
+less_buzzy = client.Take(seed=6, payload=b"", seconds=40, stretch=1.0, utmos=3.2, failures=["utmos"])
+drifted_clean = client.Take(seed=7, payload=b"", seconds=40, stretch=1.0, drift=0.40, utmos=4.0,
+                            failures=["drift"])
+assert min([drifted_clean, buzzy, less_buzzy], key=client.Take.badness) is less_buzzy
+assert min([too_long, buzzy], key=client.Take.badness) is buzzy
+
+# Windows of 5 s: 12 s splits into 3 equal windows of 4 s; 3 s stays whole.
+assert client.UTMOS_WINDOW_SECONDS == 5.0
+assert client.utmos_windows(n_samples=12 * rate, rate=rate) == [
+    (0, 4 * rate), (4 * rate, 8 * rate), (8 * rate, 12 * rate)]
+assert client.utmos_windows(n_samples=3 * rate, rate=rate) == [(0, 3 * rate)]
 
 print("client checks passed")

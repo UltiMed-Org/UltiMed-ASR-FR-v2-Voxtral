@@ -1,7 +1,8 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["click", "loguru", "numpy", "scipy", "onnxruntime", "kaldi-native-fbank", "huggingface_hub"]
+# dependencies = ["click", "loguru", "numpy", "scipy", "onnxruntime", "kaldi-native-fbank", "huggingface_hub",
+#                 "torch", "torchaudio"]
 # ///
 """Synthesize one text with a Voxtral voice, rerolling takes that went wrong.
 
@@ -39,6 +40,27 @@ When the server writes code dumps (`--check-codes`, on by default):
   gates miss. When the dump directory is not where the client looks (server on another
   machine, stock server), this gate gives no verdict and a warning, never a failure.
 
+With `--check-utmos` (on by default; `--no-check-utmos` skips it, e.g. on a box where
+the torch download or a slow CPU is not worth it):
+
+- `utmos`: the take's naturalness, as UTMOS22 strong predicts it, is under
+  `--utmos-threshold` (default 3.3). UTMOS is a mean opinion score from 1 to 5 learned
+  from listener ratings of synthetic speech; it needs no reference text. Some takes
+  come out with a faint static or a less natural delivery, and two takes of one voice
+  can differ, which neither the duration nor the code gates see. The threshold was set
+  by ear: on 675 French Voxtral clips UTMOS ranked the takes the way a listener did
+  (the DNSMOS scores tried alongside did not), and 3.3 is where the bad ones started.
+  UTMOS was trained on English listening tests, so in the other languages its scale is
+  less certain: a language can sit lower or higher as a whole. The score also falls
+  as the scored clip grows: one 60 s French take scored 3.23 in 5 s windows, 3.11 in
+  10 s, 2.83 in 30 s and 2.68 whole. The threshold was set on clips of 2 to 7 s
+  (median 3 s), so takes are scored in windows of `UTMOS_WINDOW_SECONDS` (5 s) and
+  the window scores are averaged by duration. Cost: the model (103 M parameters, a
+  392 MB download into `$TORCH_HOME` on first use) loads once, on the first take. On
+  an RTX 3090 Ti it runs about 220x realtime in 0.55 GB of VRAM, so a 60 s take costs
+  about 0.3 s and fits next to the server's 17 GB; on CPU about 28x realtime with 8
+  threads (`--utmos-threads`: more threads oversubscribe, 36 of them ran at 1x).
+
 With `--check-drift` (off by default, since it loads a 28 MB speaker model on CPU):
 
 - `drift`: on takes of at least `--drift-min-seconds` (default 30 s), the CAM++ speaker
@@ -51,11 +73,15 @@ With `--check-drift` (off by default, since it loads a 28 MB speaker model on CP
 Example: `fr_julien` reads about 2.6 words/s, so a 100-word text should last about 38 s.
 A take of 115 s or more is a `runaway`; one of 80 s is `too_long`; one of 15 s is
 `too_short`; a 40 s take whose last 15 s sound like another speaker (cosine 0.30 vs the
-first 15 s) is `drift`. Each of these is rerolled, up to `--attempts` takes in all.
+first 15 s) is `drift`; a 38 s take that passes all of those but scores UTMOS 2.9 (it
+sounds buzzy) is `utmos`. Each of these is rerolled, up to `--attempts` takes in all.
 
 The first take that passes every gate is written. When none does, the least bad one is
-written and the exit status is 1: fewest failed gates other than drift first, then the
-highest head-vs-tail similarity, then the length closest to the expected one. A take
+written and the exit status is 1: fewest failed gates other than drift and utmos first
+(the take says the whole text), then a take that did not drift, then the highest UTMOS,
+then the highest head-vs-tail similarity, then the length closest to the expected one.
+E.g. six takes of a voice that all score under 3.3 but pass everything else: the one
+with the best UTMOS is written. A take
 that passes can still contain a misread word, which only an ASR pass would catch (the
 selection pipeline used Whisper for that); this client does not run one.
 
@@ -65,7 +91,11 @@ Euler steps, through `extra_params`, which needs the patched server of this fold
 
 `campplus.py` and `code_loops.py` are copied next to this file by the release build
 (their home is `voxtral/cloning/` of the UltiMed-ASR-FR-v2-Voxtral repo); in that
-source repo they are found through the fallback path below.
+source repo they are found through the fallback path below. The UTMOS loading and
+scoring below (`load_utmos`, `utmos_score`) follow `05_generate_audio/05_qc_mos_scores.py`
+of the UltiMed-ASR-FR-v1-scripts repo, copied rather than imported because this file
+ships alone; `voxtral/release/build_release.py` reuses them from here to score the
+release samples, so the two always agree.
 
 Usage
 -----
@@ -128,6 +158,18 @@ DEFAULT_VOICES_JSON = HERE.parent / "voices.json"
 # docker-compose.yml mounts ./cache as /cache and sets VOXTRAL_CODE_DUMP_DIR to
 # /cache/code_dumps, so the dumps of a local server land here.
 DEFAULT_CODE_DUMP_DIR = HERE / "cache" / "code_dumps"
+# UTMOS gate. 3.3 was set by ear on French Voxtral takes (see the module docstring).
+UTMOS_THRESHOLD = 3.3
+# Longest window scored in one pass; longer clips are split (see utmos_windows). The
+# 3.3 threshold was set on 2 to 7 s clips and the score falls as the scored clip grows
+# (about 0.4 lower whole than in 5 s windows on a 60 s take), so the windows stay that short.
+UTMOS_WINDOW_SECONDS = 5.0
+UTMOS_THREADS = 8
+# Pinned tag of tarepan/SpeechMOS, the packaging of UTMOS22 strong (SaruLab, VoiceMOS 2022).
+UTMOS_HUB_REPO = "tarepan/SpeechMOS:v1.2.0"
+# Gates that judge how a take sounds rather than whether it says the text, ranked after
+# the others when every take failed (see Take.badness).
+SOFT_GATES = ("drift", "utmos")
 
 
 @dataclass
@@ -147,6 +189,9 @@ class Take:
     drift : float
         CAM++ cosine of its first vs last 15 s, NaN when not measured (drift check off,
         or take shorter than `--drift-min-seconds`).
+    utmos : float
+        UTMOS22 naturalness score, 1 (bad) to 5 (excellent), NaN when not measured
+        (`--no-check-utmos`).
     failures : list[str]
         Gates it tripped, e.g. ["too_long", "codes:collapse"]; empty when it passes.
     """
@@ -156,24 +201,29 @@ class Take:
     seconds: float
     stretch: float
     drift: float = float("nan")
+    utmos: float = float("nan")
     failures: list[str] = field(default_factory=list)
 
-    def badness(self) -> tuple[int, float, float]:
+    def badness(self) -> tuple[int, bool, float, float, float]:
         """Sort key, smaller is better, used only when every take failed.
 
         Returns
         -------
-        tuple[int, float, float]
-            (failed gates other than drift, minus the drift similarity, distance of the
-            length from the expected one in log space). An unmeasured drift counts as
-            1.0, i.e. no evidence of drift. Example: a take failing only `drift` at 0.40
-            beats one failing `too_long` with drift 0.90, and between two drifted takes
-            the 0.40 one beats the 0.30 one.
+        tuple[int, bool, float, float, float]
+            (failed gates other than the soft ones `drift` and `utmos`, whether it
+            drifted, minus the UTMOS, minus the drift similarity, distance of the length
+            from the expected one in log space). The soft gates judge how a take sounds,
+            the others whether it says the text at all, hence the order. An unmeasured
+            UTMOS counts as 0 (all takes tie when the gate is off) and an unmeasured
+            drift as 1.0, i.e. no evidence of drift. Examples: a take failing only
+            `drift` at 0.40 beats one failing `too_long` with drift 0.90; a take failing
+            only `utmos` at 3.1 beats one failing `drift`; two takes failing only
+            `utmos`, at 2.9 and 3.2, rank the 3.2 one first.
         """
-        hard = sum(1 for failure in self.failures if failure != "drift")
+        hard = sum(1 for failure in self.failures if failure not in SOFT_GATES)
+        utmos = self.utmos if math.isfinite(self.utmos) else 0.0
         drift = self.drift if math.isfinite(self.drift) else 1.0
-        return hard, -drift, abs(math.log(max(self.stretch, 1e-6)))
-
+        return hard, "drift" in self.failures, -utmos, -drift, abs(math.log(max(self.stretch, 1e-6)))
 
 def load_rate(*, voices_json: Path, voice: str) -> float:
     """Return the voice's measured words per second, or the fallback.
@@ -333,6 +383,239 @@ def synthesize(*, url: str, text: str, voice: str, seed: int, cfg_alpha: float,
             f"server answered {error.code}: {error.read()[:500].decode('utf-8', 'replace')}")
 
 
+def load_utmos(*, device: str, threads: int) -> tuple[object, str]:
+    """Load UTMOS22 strong through torch hub (downloaded into `$TORCH_HOME` once).
+
+    Parameters
+    ----------
+    device : str
+        "auto" (CUDA when available, else CPU), "cuda" or "cpu".
+    threads : int
+        CPU threads torch may use. More than about 8 oversubscribes and runs slower:
+        on a 36-thread box a 60 s take went from 28x realtime at 8 threads to 1x at 36.
+
+    Returns
+    -------
+    tuple[object, str]
+        The model in eval mode on its device, and the device actually used.
+    """
+    # Imported here, not at the top, so a run with --no-check-utmos never pays the
+    # torch import (about 2 s) and the build scripts can import this module cheaply.
+    import torch
+
+    torch.set_num_threads(threads)
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    logger.info(f"loading UTMOS22 strong on {device} ({UTMOS_HUB_REPO})")
+    model = torch.hub.load(UTMOS_HUB_REPO, "utmos22_strong", trust_repo=True)
+    return model.eval().to(device), device
+
+
+def utmos_windows(*, n_samples: int, rate: int) -> list[tuple[int, int]]:
+    """Split a clip into equal windows of at most `UTMOS_WINDOW_SECONDS`.
+
+    Parameters
+    ----------
+    n_samples : int
+        Length of the clip in samples.
+    rate : int
+        Its sample rate.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        (start, stop) sample indices. Example at 24 kHz with 5 s windows: a 12 s clip
+        (288,000 samples) gives 3 windows of 4 s, [(0, 96000), (96000, 192000),
+        (192000, 288000)], rather than 5 + 5 + 2, so no window is a scrap scored on
+        little context.
+    """
+    window = int(UTMOS_WINDOW_SECONDS * rate)
+    count = max(1, math.ceil(n_samples / window))
+    edges = np.linspace(0, n_samples, count + 1).round().astype(int)
+    return list(zip(edges[:-1].tolist(), edges[1:].tolist()))
+
+
+def utmos_score(*, model: object, device: str, samples: np.ndarray, rate: int) -> float:
+    """Score one mono clip with UTMOS22 strong.
+
+    Parameters
+    ----------
+    model : object
+        From `load_utmos`.
+    device : str
+        Its device.
+    samples : np.ndarray
+        Mono samples in [-1, 1], shape (n,).
+    rate : int
+        Their sample rate; the model resamples to 16 kHz itself.
+
+    Returns
+    -------
+    float
+        The duration-weighted mean of the window scores, rounded to 3 decimals. Short
+        windows put a long take on the scale the threshold was set on (see
+        `UTMOS_WINDOW_SECONDS`), and keep the attention matrix small (its memory grows
+        with the square of the length).
+    """
+    import torch
+
+    scores, weights = [], []
+    with torch.no_grad():
+        for start, stop in utmos_windows(n_samples=len(samples), rate=rate):
+            wave = torch.from_numpy(np.ascontiguousarray(samples[start:stop], dtype=np.float32))
+            scores.append(float(model(wave.unsqueeze(0).to(device), rate).item()))
+            weights.append(stop - start)
+    return round(float(np.average(scores, weights=weights)), 3)
+
+
+def clean_text(*, text: str) -> str:
+    """Normalize the spaces of a text the way the server needs it.
+
+    Parameters
+    ----------
+    text : str
+        Text as written, e.g. "Tension : 12/8 ; pouls 80 !" with French narrow spaces.
+
+    Returns
+    -------
+    str
+        The same words separated by single plain spaces ("Tension : 12/8 ; pouls 80 !").
+    """
+    for space in UNICODE_SPACES:
+        text = text.replace(space, " ")
+    return " ".join(text.split())
+
+
+@dataclass
+class Gates:
+    """Which optional gates run, their settings, and the models they load once.
+
+    The duration gates always run. The models (CAM++ for drift, UTMOS for naturalness)
+    are loaded on the first take that needs them and then reused for every later take
+    and every later call of `reroll` with the same Gates.
+
+    Attributes
+    ----------
+    code_dump_dir : Path | None
+        Host path of the server's VOXTRAL_CODE_DUMP_DIR; None turns the code gate off.
+    drift_min_seconds : float | None
+        Takes at least this long are checked for drift; None turns the drift gate off.
+    drift_threshold : float
+        Head vs tail similarity under which a take counts as drifted.
+    utmos_threshold : float | None
+        UTMOS under which a take is rerolled; None turns the UTMOS gate off.
+    utmos_device : str
+        "auto", "cuda" or "cpu".
+    utmos_threads : int
+        CPU threads for UTMOS.
+    """
+
+    code_dump_dir: Path | None = None
+    drift_min_seconds: float | None = None
+    drift_threshold: float = DRIFT_GATE
+    utmos_threshold: float | None = UTMOS_THRESHOLD
+    utmos_device: str = "auto"
+    utmos_threads: int = UTMOS_THREADS
+    _campplus: object = field(default=None, repr=False)
+    _utmos: tuple[object, str] | None = field(default=None, repr=False)
+    _warned_no_dump: bool = field(default=False, repr=False)
+
+    def utmos(self, *, samples: np.ndarray, rate: int) -> float:
+        """UTMOS of a clip, loading the model on first use (see `utmos_score`)."""
+        if self._utmos is None:
+            self._utmos = load_utmos(device=self.utmos_device, threads=self.utmos_threads)
+        model, device = self._utmos
+        return utmos_score(model=model, device=device, samples=samples, rate=rate)
+
+    def judge(self, *, take: Take, samples: np.ndarray, rate: int, tag: str | None) -> None:
+        """Run the optional gates on a take, filling its scores and failures in place."""
+        if tag is not None and self.code_dump_dir is not None:
+            verdicts = code_gates(dump=self.code_dump_dir / f"{tag}.i16")
+            if verdicts is None and not self._warned_no_dump:
+                self._warned_no_dump = True
+                logger.warning(f"no code dump in {self.code_dump_dir}: is the server local, patched, "
+                               f"and started with VOXTRAL_CODE_DUMP_DIR? Code gate gives no verdict")
+            take.failures += verdicts or []
+
+        if self.drift_min_seconds is not None and take.seconds >= self.drift_min_seconds:
+            if self._campplus is None:
+                self._campplus = load_campplus(None)
+            take.drift = head_tail_similarity(session=self._campplus, samples=samples, rate=rate)
+            if take.drift < self.drift_threshold:
+                take.failures.append("drift")
+
+        # Scored even on takes that already failed: when every take fails, the least bad
+        # one is picked partly on this score.
+        if self.utmos_threshold is not None:
+            take.utmos = self.utmos(samples=samples, rate=rate)
+            if take.utmos < self.utmos_threshold:
+                take.failures.append("utmos")
+
+
+def reroll(*, url: str, text: str, voice: str, words_per_second: float, attempts: int, seed: int,
+           cfg_alpha: float, euler_steps: int, timeout: float, gates: Gates) -> tuple[Take, bool]:
+    """Synthesize a text, rerolling takes that fail a gate with the next seed.
+
+    Parameters
+    ----------
+    url : str
+        Base URL of the server.
+    text : str
+        Text to read, already through `clean_text`.
+    voice : str
+        Voice id the server knows.
+    words_per_second : float
+        The voice's pace, from `load_rate`; predicts the take's length.
+    attempts : int
+        Takes to try at most, the first included.
+    seed : int
+        Seed of the first take; take k uses seed + k.
+    cfg_alpha, euler_steps : float, int
+        Sampling settings, see `synthesize`.
+    timeout : float
+        HTTP timeout per take.
+    gates : Gates
+        Optional gates and their loaded models.
+
+    Returns
+    -------
+    tuple[Take, bool]
+        The first take that passed and True, or the least bad take (`Take.badness`)
+        and False when all `attempts` failed.
+    """
+    words = len(text.split())
+    expected = words / words_per_second
+    budget = min(SERVER_MAX_TOKENS, math.ceil(expected * RUNAWAY_FACTOR * FRAME_RATE_HZ) + 25)
+    if expected > 60:
+        logger.warning(f"about {expected:.0f} s of speech expected: past 60 s takes get unreliable, "
+                       f"splitting the text into shorter requests is safer")
+
+    takes: list[Take] = []
+    for attempt in range(attempts):
+        take_seed = seed + attempt
+        # Unique per take so concurrent clients and rerolls never append to one file.
+        tag = (f"client_{os.getpid()}_{take_seed}_{secrets.token_hex(4)}"
+               if gates.code_dump_dir is not None else None)
+        payload = synthesize(url=url, text=text, voice=voice, seed=take_seed, cfg_alpha=cfg_alpha,
+                             euler_steps=euler_steps, max_new_tokens=budget, timeout=timeout,
+                             dump_tag=tag)
+        samples, sample_rate = decode_wav(payload=payload)
+        seconds = len(samples) / sample_rate
+        stretch, failures = duration_gates(seconds=seconds, expected=expected, budget=budget)
+        take = Take(seed=take_seed, payload=payload, seconds=seconds, stretch=stretch, failures=failures)
+        gates.judge(take=take, samples=samples, rate=sample_rate, tag=tag)
+
+        takes.append(take)
+        notes = "".join([f", drift {take.drift:.2f}" if math.isfinite(take.drift) else "",
+                         f", utmos {take.utmos:.2f}" if math.isfinite(take.utmos) else ""])
+        logger.info(f"take {attempt + 1}/{attempts} seed {take_seed}: {seconds:.1f} s for {words} words "
+                    f"(expected {expected:.1f} s, x{stretch:.2f}{notes})"
+                    + (f" -> {', '.join(take.failures)}, rerolling" if take.failures else ""))
+        if not take.failures:
+            return take, True
+    return min(takes, key=Take.badness), False
+
+
 @click.command()
 @click.option("--voice", required=True, help="Release id of the voice, e.g. fr_julien (see voices.json).")
 @click.option("--text", default=None, help="Text to read.")
@@ -361,31 +644,28 @@ def synthesize(*, url: str, text: str, voice: str, seed: int, cfg_alpha: float,
               help="Only takes at least this long are checked for drift.")
 @click.option("--drift-threshold", default=DRIFT_GATE, show_default=True,
               help="Head vs tail similarity under which a take counts as drifted.")
+@click.option("--check-utmos/--no-check-utmos", default=True, show_default=True,
+              help="Reroll takes that sound unnatural (UTMOS22 under --utmos-threshold).")
+@click.option("--utmos-threshold", default=UTMOS_THRESHOLD, show_default=True,
+              help="UTMOS under which a take is rerolled (set by ear on French takes).")
+@click.option("--utmos-device", type=click.Choice(["auto", "cuda", "cpu"]), default="auto",
+              show_default=True, help="Where UTMOS runs; auto = CUDA when available.")
+@click.option("--utmos-threads", default=UTMOS_THREADS, show_default=True, type=click.IntRange(min=1),
+              help="CPU threads for UTMOS (more than about 8 runs slower).")
 @click.option("--voices-json", type=click.Path(dir_okay=False, path_type=Path),
               default=DEFAULT_VOICES_JSON, show_default=True, help="Per-voice metadata.")
 @click.option("--timeout", default=600.0, show_default=True, help="HTTP timeout per take, seconds.")
 def main(voice: str, text: str | None, text_file: Path | None, output: Path, url: str,
          attempts: int, seed: int | None, cfg_alpha: float, euler_steps: int,
          check_codes: bool, code_dump_dir: Path, check_drift: bool, drift_min_seconds: float,
-         drift_threshold: float, voices_json: Path, timeout: float) -> None:
+         drift_threshold: float, check_utmos: bool, utmos_threshold: float, utmos_device: str,
+         utmos_threads: int, voices_json: Path, timeout: float) -> None:
     """Synthesize TEXT with VOICE, rerolling takes that fail a gate with a new seed."""
     if (text is None) == (text_file is None):
         raise click.UsageError("give exactly one of --text and --text-file")
-    text = text if text is not None else text_file.read_text()
-    for space in UNICODE_SPACES:
-        text = text.replace(space, " ")
-    text = " ".join(text.split())
-    words = len(text.split())
-    if not words:
+    text = clean_text(text=text if text is not None else text_file.read_text())
+    if not text:
         raise click.UsageError("the text is empty")
-
-    rate = load_rate(voices_json=voices_json, voice=voice)
-    expected = words / rate
-    budget = min(SERVER_MAX_TOKENS, math.ceil(expected * RUNAWAY_FACTOR * FRAME_RATE_HZ) + 25)
-    if expected > 60:
-        logger.warning(f"about {expected:.0f} s of speech expected: past 60 s takes get unreliable, "
-                       f"splitting the text into shorter requests is safer")
-    seed = seed if seed is not None else random.randrange(2**31)
 
     if check_codes:
         try:
@@ -394,51 +674,21 @@ def main(voice: str, text: str | None, text_file: Path | None, output: Path, url
         except OSError as error:
             logger.warning(f"cannot use {code_dump_dir} for code dumps ({error}), code gate off")
             check_codes = False
-    session = None  # CAM++ is loaded on the first take long enough to be judged
-    warned_no_dump = False
-
-    takes: list[Take] = []
-    for attempt in range(attempts):
-        take_seed = seed + attempt
-        # Unique per take so concurrent clients and rerolls never append to one file.
-        tag = f"client_{os.getpid()}_{take_seed}_{secrets.token_hex(4)}" if check_codes else None
-        payload = synthesize(url=url, text=text, voice=voice, seed=take_seed, cfg_alpha=cfg_alpha,
-                             euler_steps=euler_steps, max_new_tokens=budget, timeout=timeout,
-                             dump_tag=tag)
-        samples, sample_rate = decode_wav(payload=payload)
-        seconds = len(samples) / sample_rate
-        stretch, failures = duration_gates(seconds=seconds, expected=expected, budget=budget)
-        take = Take(seed=take_seed, payload=payload, seconds=seconds, stretch=stretch, failures=failures)
-
-        if tag is not None:
-            verdicts = code_gates(dump=code_dump_dir / f"{tag}.i16")
-            if verdicts is None and not warned_no_dump:
-                warned_no_dump = True
-                logger.warning(f"no code dump in {code_dump_dir}: is the server local, patched, and "
-                               f"started with VOXTRAL_CODE_DUMP_DIR? Code gate gives no verdict")
-            take.failures += verdicts or []
-
-        if check_drift and seconds >= drift_min_seconds:
-            if session is None:
-                session = load_campplus(None)
-            take.drift = head_tail_similarity(session=session, samples=samples, rate=sample_rate)
-            if take.drift < drift_threshold:
-                take.failures.append("drift")
-
-        takes.append(take)
-        drift_note = f", drift {take.drift:.2f}" if math.isfinite(take.drift) else ""
-        logger.info(f"take {attempt + 1}/{attempts} seed {take_seed}: {seconds:.1f} s for {words} words "
-                    f"(expected {expected:.1f} s, x{stretch:.2f}{drift_note})"
-                    + (f" -> {', '.join(take.failures)}, rerolling" if take.failures else ""))
-        if not take.failures:
-            output.write_bytes(payload)
-            logger.success(f"wrote {output}")
-            return
-
-    best = min(takes, key=Take.badness)
-    output.write_bytes(best.payload)
-    logger.error(f"every take failed; wrote the least bad one (seed {best.seed}, "
-                 f"{', '.join(best.failures)}) to {output}")
+    gates = Gates(code_dump_dir=code_dump_dir if check_codes else None,
+                  drift_min_seconds=drift_min_seconds if check_drift else None,
+                  drift_threshold=drift_threshold,
+                  utmos_threshold=utmos_threshold if check_utmos else None,
+                  utmos_device=utmos_device, utmos_threads=utmos_threads)
+    take, passed = reroll(url=url, text=text, voice=voice,
+                          words_per_second=load_rate(voices_json=voices_json, voice=voice),
+                          attempts=attempts, seed=seed if seed is not None else random.randrange(2**31),
+                          cfg_alpha=cfg_alpha, euler_steps=euler_steps, timeout=timeout, gates=gates)
+    output.write_bytes(take.payload)
+    if passed:
+        logger.success(f"wrote {output}")
+        return
+    logger.error(f"every take failed; wrote the least bad one (seed {take.seed}, "
+                 f"{', '.join(take.failures)}) to {output}")
     sys.exit(1)
 
 
