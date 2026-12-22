@@ -1,0 +1,842 @@
+{
+ "samples/ar/ar_male_1.mp3": {
+  "sha256": "0f4041ca7659c45459a5d922d945dbebb752276c583d411332181585b4f644e4",
+  "utmos": 3.157
+ },
+ "samples/ar/ar_male_2.mp3": {
+  "sha256": "2a8f963acd3bbd525e2d8a5dc05ee4006b06a93b0a055895fbe5d22b21d33b91",
+  "utmos": 2.691
+ },
+ "samples/ar/ar_male_3.mp3": {
+  "sha256": "a2d2febd71adee99401e63d6685073f8c26401eb5b10d04681ea757bbabd9a9a",
+  "utmos": 3.388
+ },
+ "samples/de/de_anna_1.mp3": {
+  "sha256": "e22e4e6da2672022f9e774c7035fb68f5a6b800a873b5ce79145ad55e3a82b32",
+  "utmos": 4.009
+ },
+ "samples/de/de_anna_2.mp3": {
+  "sha256": "09a15580bc9be58628d40696e392f0fdc0bf45b9aa794c790d9c11f00f826ae8",
+  "utmos": 3.91
+ },
+ "samples/de/de_anna_3.mp3": {
+  "sha256": "69cef520388f1e645ce8d7c9a51185ab792386de0b33a691547e2a6206932d87",
+  "utmos": 4.193
+ },
+ "samples/de/de_felix_1.mp3": {
+  "sha256": "585925c0337e6d25aed1fce062ad43296de00f6d9090e8453a670eac6a27f165",
+  "utmos": 3.606
+ },
+ "samples/de/de_felix_2.mp3": {
+  "sha256": "f8229d2db03d9dabc23ba36cd6ea58abd93808433af0e35d645fa4dab73b2295",
+  "utmos": 3.278
+ },
+ "samples/de/de_felix_3.mp3": {
+  "sha256": "8ae038ffe8080fbe7ba15ae99e22675e21edbb2ba0453d94188e83352edb8500",
+  "utmos": 3.603
+ },
+ "samples/de/de_female_1.mp3": {
+  "sha256": "06dd0298c098c85d635d16bd25200b74c508a7853093e764a1d99d2abce370ea",
+  "utmos": 4.184
+ },
+ "samples/de/de_female_2.mp3": {
+  "sha256": "28cede1d5adf28a070f6322b077b496a45c6558b89f1776ddfa076d7ac7a75cf",
+  "utmos": 4.233
+ },
+ "samples/de/de_female_3.mp3": {
+  "sha256": "009b5675b603897f53fbea1aa3760f4b33b225a2e91aa5e60d5528d88ec63751",
+  "utmos": 4.168
+ },
+ "samples/de/de_julia_1.mp3": {
+  "sha256": "ed4e7a0020753dc07d60447f056bf24df9d8285b8f9c24ae937e910f01ab8c44",
+  "utmos": 4.255
+ },
+ "samples/de/de_julia_2.mp3": {
+  "sha256": "7d3b215656081c30e1b0261d3df0fac3f1c58085095a5a98f5f353a317aca303",
+  "utmos": 4.235
+ },
+ "samples/de/de_julia_3.mp3": {
+  "sha256": "460cd3ba19034484862182f1ce43b606567de323925d70ff7363b28176390e4c",
+  "utmos": 4.178
+ },
+ "samples/de/de_kim_1.mp3": {
+  "sha256": "dd97d09bbde3e2d1a988ffbd0d0ea47d0ebee19c5be8143e42a9a391fd077938",
+  "utmos": 4.009
+ },
+ "samples/de/de_kim_2.mp3": {
+  "sha256": "762323ad701d4291a01bbfe0cf5618280fcdbf20d1d97928e011a5a9eff2ce7e",
+  "utmos": 3.992
+ },
+ "samples/de/de_kim_3.mp3": {
+  "sha256": "268829171f1c8b2d324ac19f1b0ea483284e487a64162cf34b5f651df9535585",
+  "utmos": 4.139
+ },
+ "samples/de/de_laura_1.mp3": {
+  "sha256": "323bb8b9ff3e4fff4e7c620c72d0f2a66c87c12bedca752a883b75e4a8223394",
+  "utmos": 3.886
+ },
+ "samples/de/de_laura_2.mp3": {
+  "sha256": "6d534e84452dbcb3c88d6ab4fedea9eb79944faf42d68b84c559cd401ca26dae",
+  "utmos": 3.764
+ },
+ "samples/de/de_laura_3.mp3": {
+  "sha256": "86502489f1a402596b7498751bed46490b0b5eee894ef692e74e8ba0f8f3f948",
+  "utmos": 3.825
+ },
+ "samples/de/de_lena_1.mp3": {
+  "sha256": "357e987a1ea25369eb6fe86831cb63e3a327bef57be88f1b888ebd7a345e08b3",
+  "utmos": 3.806
+ },
+ "samples/de/de_lena_2.mp3": {
+  "sha256": "97fa5cdae079614341398dbc65bc7be9f8a4c7baa0cc86fc4cb2259d6d2af144",
+  "utmos": 4.003
+ },
+ "samples/de/de_lena_3.mp3": {
+  "sha256": "698030a914410047361b916ec12f5c65f3340368bf8286eefba1f2cb9ef80e1c",
+  "utmos": 3.948
+ },
+ "samples/de/de_lukas_1.mp3": {
+  "sha256": "efbef0f950e6a010dac7f99c8026fd482164a5ef9a5b7ce7c3c742b2db52b240",
+  "utmos": 3.123
+ },
+ "samples/de/de_lukas_2.mp3": {
+  "sha256": "d7b2ffcc0b3313dfef93e3694c54cc6b38ec869e791a80718ae6961849c6bd9c",
+  "utmos": 3.379
+ },
+ "samples/de/de_lukas_3.mp3": {
+  "sha256": "e920717528b626186224352d27636e9a22f5b1514047b231eca7927a66597326",
+  "utmos": 3.271
+ },
+ "samples/de/de_male_1.mp3": {
+  "sha256": "93bc7ea2b0e4a3e162c8e1beeb384f91c712c87d5c6103bc402d3bbbf4af197b",
+  "utmos": 3.384
+ },
+ "samples/de/de_male_2.mp3": {
+  "sha256": "05b2b07fb128693370d8e6050a02d3613e930d2641a3190e99b716258eea5ddb",
+  "utmos": 3.259
+ },
+ "samples/de/de_male_3.mp3": {
+  "sha256": "e88e55a238dd621440f96f5fd665fa4e430048c55ad8732516c77c5aee745593",
+  "utmos": 3.201
+ },
+ "samples/en/casual_female_1.mp3": {
+  "sha256": "fcb12741d0d26f3286db3413218b20b2d32497f2e03092267ec2e7c1b1b1d1aa",
+  "utmos": 4.015
+ },
+ "samples/en/casual_female_2.mp3": {
+  "sha256": "e3a40df07cd4c73ec7263141e52dee936765ed1089b1ba67b989f6b227d11a9d",
+  "utmos": 3.815
+ },
+ "samples/en/casual_female_3.mp3": {
+  "sha256": "0bd2b888ad057910ac5c16023864f4e082b22d7d24133bb1406894f1e8d89e68",
+  "utmos": 4.25
+ },
+ "samples/en/casual_male_1.mp3": {
+  "sha256": "d7aae6ff5660eb69fb905a64dc46af67106cd67c6a53cf4e9590111eeec928e2",
+  "utmos": 3.638
+ },
+ "samples/en/casual_male_2.mp3": {
+  "sha256": "e00d829325384e8c4af6cc78025b57a54e27e87040c90a601d8e64dd623f1541",
+  "utmos": 3.38
+ },
+ "samples/en/casual_male_3.mp3": {
+  "sha256": "b8d38683bd7e9f147374748c9edbaaec276e396d726e02f9c8b336c6488dd1d8",
+  "utmos": 3.257
+ },
+ "samples/en/cheerful_female_1.mp3": {
+  "sha256": "6fd6d76a61dadaa941f82d975cbf10269b6b26855adb51db822201153bf0724b",
+  "utmos": 4.154
+ },
+ "samples/en/cheerful_female_2.mp3": {
+  "sha256": "c6bd8a9ffc67f0d81e9c87a076db3b310e15dfac1295ce06d9ccc90b277660a0",
+  "utmos": 4.095
+ },
+ "samples/en/cheerful_female_3.mp3": {
+  "sha256": "579803ff421eb387333bd28b0fbb7feb3241aada046b27d014c6e4f16473edb2",
+  "utmos": 4.328
+ },
+ "samples/en/en_andrew_1.mp3": {
+  "sha256": "a40dbcd3ae8dbddfcf97bb31f16b3cbbee5174db16908545b1d34e1f3d153d0d",
+  "utmos": 3.79
+ },
+ "samples/en/en_andrew_2.mp3": {
+  "sha256": "d59566a08bb2576ef1556836c9c69f63ecc9d4d8638524d523678f183181c7e4",
+  "utmos": 3.511
+ },
+ "samples/en/en_andrew_3.mp3": {
+  "sha256": "d5b8ef549a3f04b74aace97952672a9ff58dec7cf29910c8f5cde01b5330d587",
+  "utmos": 3.767
+ },
+ "samples/en/en_daniel_1.mp3": {
+  "sha256": "36cdfbded235ce152189b51db445265df6fc3d9868c154f816ac687e8f79de12",
+  "utmos": 3.668
+ },
+ "samples/en/en_daniel_2.mp3": {
+  "sha256": "72c49010de140253a4af2d150795dff38f3e51fc4dfccd35213c4ae1e47b32f4",
+  "utmos": 3.055
+ },
+ "samples/en/en_daniel_3.mp3": {
+  "sha256": "00eeae23fe34fa5a43d6f660dace343da2fb70d1e71b06f7ec9e6c8c85b1f0b6",
+  "utmos": 2.873
+ },
+ "samples/en/en_edward_1.mp3": {
+  "sha256": "12f70767c6819852059bd08872c45299fed5197d0a05a84125ae66ed29bdacd5",
+  "utmos": 3.779
+ },
+ "samples/en/en_edward_2.mp3": {
+  "sha256": "fa0370daa9060aa671c71db509cd1751fc59fde69adb622cf0ca1aa51730b017",
+  "utmos": 4.132
+ },
+ "samples/en/en_edward_3.mp3": {
+  "sha256": "79ea6948e9b91bc6a167254d143d6c69702ebb2dfcc51baf437cdab493057ec5",
+  "utmos": 3.903
+ },
+ "samples/en/en_emma_1.mp3": {
+  "sha256": "48c4d09067f921c71c3f9bdb848b5220c0e8a2a94c0895c527fe7f10f676c8fa",
+  "utmos": 4.151
+ },
+ "samples/en/en_emma_2.mp3": {
+  "sha256": "9c44e2f839ce3c28a70d0bc395595b118b21cf51971ed8b3d1a9085b2eb29830",
+  "utmos": 4.101
+ },
+ "samples/en/en_emma_3.mp3": {
+  "sha256": "ee261ce4c229d261e9d8c920cdfb93f6e5f4a7edde2059cdaf6a94c740f52f98",
+  "utmos": 4.192
+ },
+ "samples/en/en_hannah_1.mp3": {
+  "sha256": "9b713cb44d99b3a1bf397d699f68d96ab2497d075d5c1eeabeed359f9553e86a",
+  "utmos": 4.487
+ },
+ "samples/en/en_hannah_2.mp3": {
+  "sha256": "334cb94c0f7b1689cc91c35a3b47c4460c13127cba54db69b74a9330cc86ddae",
+  "utmos": 4.376
+ },
+ "samples/en/en_hannah_3.mp3": {
+  "sha256": "713f3ae39f439833a18efdfbeeebc263013e5c49380dd64f8baa3b63a2f5f8ca",
+  "utmos": 4.369
+ },
+ "samples/en/en_james_1.mp3": {
+  "sha256": "5bdf9471d5eb5ae5594ddb6cc1a57a2dc124e0d43dabb5be4a08d670586f7896",
+  "utmos": 3.696
+ },
+ "samples/en/en_james_2.mp3": {
+  "sha256": "1a83899f0ad59798a4d0eb4469126aaf7573869be42996ffbbe8a3a583e915d3",
+  "utmos": 3.8
+ },
+ "samples/en/en_james_3.mp3": {
+  "sha256": "cfa98fee9a3fb9a3ae6b95c84beb79fa832b78519fe44230548def0d3c621af4",
+  "utmos": 3.464
+ },
+ "samples/en/en_jordan_1.mp3": {
+  "sha256": "c74bd2b65876f22a94494b263e428ad3c07bb47bbddb3914e2cda8c0e02a0ec3",
+  "utmos": 4.409
+ },
+ "samples/en/en_jordan_2.mp3": {
+  "sha256": "46b7db6d29bdca6ba013e7a57a0c5822224045c6bd231b6592ea1cb5ecf4b9b6",
+  "utmos": 4.41
+ },
+ "samples/en/en_jordan_3.mp3": {
+  "sha256": "1509a247bbe443275454e5c58d62e80beec929ec7ab3892525f142d109d36e23",
+  "utmos": 4.343
+ },
+ "samples/en/en_ryan_1.mp3": {
+  "sha256": "916ba8340f8a0f3ed07589509fe2dce1bc9b1b2ff42884e5153a26c2a0e0c856",
+  "utmos": 3.207
+ },
+ "samples/en/en_ryan_2.mp3": {
+  "sha256": "ff7f0b889e327f801b7d50eeaa039bfad1b3a50004086930d08554d1f5ae85b5",
+  "utmos": 3.575
+ },
+ "samples/en/en_ryan_3.mp3": {
+  "sha256": "430bfa74f046915befcfc74a0df139ca0a7e2411950d109e9d9a8ec9aa69f9fd",
+  "utmos": 3.483
+ },
+ "samples/en/en_samuel_1.mp3": {
+  "sha256": "e1c3e6dd09052ee7426266bedbab3c12d20e540e531089ffd0bc501a6a3db387",
+  "utmos": 3.617
+ },
+ "samples/en/en_samuel_2.mp3": {
+  "sha256": "353e312a1ecc8d49318b75168fc589a3482cb16a5bcdbd7157f81fb4a6ae13b0",
+  "utmos": 3.651
+ },
+ "samples/en/en_samuel_3.mp3": {
+  "sha256": "6273cae3c435052ba5be37ba3c2c254c92aa3cf91d9f37eee76ff7f6f01256d7",
+  "utmos": 3.806
+ },
+ "samples/en/neutral_female_1.mp3": {
+  "sha256": "4ba4cb10f01775447783b7b8faa0c886be53ea29d99e4168d2cd3be2b4067389",
+  "utmos": 3.852
+ },
+ "samples/en/neutral_female_2.mp3": {
+  "sha256": "a4316bc54abdef32bdb4381caf0a01ffbeb5d10aa7fc16284d76bbba241d0c0c",
+  "utmos": 3.792
+ },
+ "samples/en/neutral_female_3.mp3": {
+  "sha256": "eb65631a2f6d4a601b5ab2b3b6f244ad46f518d3845e847b8d0964044b3cde12",
+  "utmos": 3.685
+ },
+ "samples/en/neutral_male_1.mp3": {
+  "sha256": "be0cf7ec2900213e517e2f25e9f17a2ad702887d8aa74094f4a2591c1f9b77f1",
+  "utmos": 3.753
+ },
+ "samples/en/neutral_male_2.mp3": {
+  "sha256": "f14dc67690bed8c47471299601a73fc77552dbdcc1428ac8eec92ca69e2f242f",
+  "utmos": 3.741
+ },
+ "samples/en/neutral_male_3.mp3": {
+  "sha256": "7890c3b5d6caf29f2ef0e45ded1925d2d0d0ca5ffe116f5d8f017e5d8b37753c",
+  "utmos": 3.71
+ },
+ "samples/es/es_alex_1.mp3": {
+  "sha256": "1f6ba92245434927ab5af20c4aa924962d226dceef380f432112bb60c42b8338",
+  "utmos": 3.734
+ },
+ "samples/es/es_alex_2.mp3": {
+  "sha256": "b8d83d301407c98829c0f1f921bfaf41ea138f9672c29ef06ee61e02da07d36c",
+  "utmos": 3.993
+ },
+ "samples/es/es_alex_3.mp3": {
+  "sha256": "e86ddc584910f9dce5ea04a1b3dda15e09bfd7450df276e790ffe5c57bc32804",
+  "utmos": 3.851
+ },
+ "samples/es/es_carmen_1.mp3": {
+  "sha256": "7932a61fa8df22fb5466d47694bdd68884db5ee04d9603f050339301f7a58277",
+  "utmos": 3.499
+ },
+ "samples/es/es_carmen_2.mp3": {
+  "sha256": "99039f0aa881b37e3af21dbdff1ca5e5bc77518b3c4f5f33ddf3e321e7c74ea2",
+  "utmos": 3.093
+ },
+ "samples/es/es_carmen_3.mp3": {
+  "sha256": "89949f54dfcf3e0e0758a725eaebd91b2d8e76923af04951187fcea578795d3e",
+  "utmos": 2.98
+ },
+ "samples/es/es_elena_1.mp3": {
+  "sha256": "963e90b724ec543f057d525842b19ffd2c91f414b58606dc1d98ac9f5336f226",
+  "utmos": 3.825
+ },
+ "samples/es/es_elena_2.mp3": {
+  "sha256": "e3d94c515e39e86ec5c835ee740db9508609af0540f9bb3da0962bd288d443d8",
+  "utmos": 3.457
+ },
+ "samples/es/es_elena_3.mp3": {
+  "sha256": "6906adf50c7726bfcaaad819698007cf674ab2a683f122d5be79739fe892115a",
+  "utmos": 3.62
+ },
+ "samples/es/es_female_1.mp3": {
+  "sha256": "dae0457ba2ce5455ae57acc5755337ef14768397894e2d0393d192b7f17c5d84",
+  "utmos": 3.744
+ },
+ "samples/es/es_female_2.mp3": {
+  "sha256": "5a4dfe9885f1ddca0f9043df1b49e1ad9116c38fd63ff3cb1dd6a93041898b00",
+  "utmos": 3.703
+ },
+ "samples/es/es_female_3.mp3": {
+  "sha256": "baf1ee0cec51603d82ded6a211a6cc5cd734bf9e7ef1fefde994d75bc3fa31fa",
+  "utmos": 3.787
+ },
+ "samples/es/es_javier_1.mp3": {
+  "sha256": "6ce3794e0ac578fb5741801b44081d6a61002f29770528e3213a4d162d71c3f0",
+  "utmos": 3.554
+ },
+ "samples/es/es_javier_2.mp3": {
+  "sha256": "6e929914ff15129d213aed8f7bc0fdd4977e716783c036ec9bd43d6101ada266",
+  "utmos": 3.703
+ },
+ "samples/es/es_javier_3.mp3": {
+  "sha256": "e915f60cd8cf37c1a9b2e4a8df6cc13d2697cc4d17d251f3841b761c77a77905",
+  "utmos": 3.352
+ },
+ "samples/es/es_lucia_1.mp3": {
+  "sha256": "0668a78146ae8fd409408b981f5667ea97dda3a037bab0d09f20b7d82ff895f9",
+  "utmos": 3.542
+ },
+ "samples/es/es_lucia_2.mp3": {
+  "sha256": "22d540e2a81fc6956ec49ba84133e4ba43a85be9f0a2790a8ca361675a73a9ca",
+  "utmos": 3.484
+ },
+ "samples/es/es_lucia_3.mp3": {
+  "sha256": "a618e631c7087de753ab66f163e46486b4035a24d36e0bbf49cfd86758656471",
+  "utmos": 3.718
+ },
+ "samples/es/es_male_1.mp3": {
+  "sha256": "4b0f0bdde370898afe0a4da242e312ee98a55883d0b6549ae0333ec76246c5ab",
+  "utmos": 3.515
+ },
+ "samples/es/es_male_2.mp3": {
+  "sha256": "9d146548b318c2860ff056bd61eeaddb3f3288fe227d27c5a12f8c4fa6b8ccad",
+  "utmos": 3.611
+ },
+ "samples/es/es_male_3.mp3": {
+  "sha256": "874bb557b002681401457e3de642c01c2d3cdb932b59cbe736402e9e176d2f34",
+  "utmos": 3.566
+ },
+ "samples/es/es_marta_1.mp3": {
+  "sha256": "f448d9bdebd38408490b77680594f332ab2626cd5eeb4b0ffebcfaeaf9d33848",
+  "utmos": 3.792
+ },
+ "samples/es/es_marta_2.mp3": {
+  "sha256": "43f9de6b44b75443f85689f3e4cf70d67e48d512e5e29595af56f82cebf0ce9b",
+  "utmos": 3.924
+ },
+ "samples/es/es_marta_3.mp3": {
+  "sha256": "4e3aa327d2bf99244a86c6a8ee429b75f91a3978e448178ca3217af070aaa4c3",
+  "utmos": 3.917
+ },
+ "samples/es/es_pablo_1.mp3": {
+  "sha256": "b6ccfb9d08198680648b36f212526466d12475dfd304e547e7382af4a5d9e03a",
+  "utmos": 3.173
+ },
+ "samples/es/es_pablo_2.mp3": {
+  "sha256": "ad6a7e80935e9fd9f7cfb062b2945a80c85e665ee61bdd2ecc0fc46dd967fab1",
+  "utmos": 3.023
+ },
+ "samples/es/es_pablo_3.mp3": {
+  "sha256": "47c2b4b65dc778268ca5ba022d861d1f4efde27f765b35b603c539dd1ab4ccd9",
+  "utmos": 2.866
+ },
+ "samples/es/es_paula_1.mp3": {
+  "sha256": "458fd2d95be839094e15f46e2bde392f29805b744869dddd8da9f07b5064cbf4",
+  "utmos": 4.312
+ },
+ "samples/es/es_paula_2.mp3": {
+  "sha256": "f95782b9e8fcd4cc223a055fa0b303ac61206cb49a7d56402d4e988cadd08f04",
+  "utmos": 4.289
+ },
+ "samples/es/es_paula_3.mp3": {
+  "sha256": "7d2f9b47cca087c0fb47351a558b6d2eb38abd64e036b72c2a79c03bba2d47f2",
+  "utmos": 4.342
+ },
+ "samples/fr/fr_antoine_1.mp3": {
+  "sha256": "069a7bca77ab3b26d0637a6049fb8046f9d3da1bc72ddb73008e266a183fe946",
+  "utmos": 3.571
+ },
+ "samples/fr/fr_antoine_2.mp3": {
+  "sha256": "5307a1e544622545d32976b986a1c00d2a9b418faed0f9d7d8407b8372e997ba",
+  "utmos": 3.472
+ },
+ "samples/fr/fr_antoine_3.mp3": {
+  "sha256": "e4012a272c25bb9cdb5b59cf8c1f299bf0f9ec9e2ee81e83616f872a29b19c57",
+  "utmos": 3.769
+ },
+ "samples/fr/fr_claire_1.mp3": {
+  "sha256": "b2fc3bdc2266ee4db854d91f4df1f69a90683b79362987ef616cbc0041006025",
+  "utmos": 3.225
+ },
+ "samples/fr/fr_claire_2.mp3": {
+  "sha256": "3d89e619800cd9e67647116c8d083a2c399d5bd7fbb81e4e8319d71c52be3508",
+  "utmos": 3.35
+ },
+ "samples/fr/fr_claire_3.mp3": {
+  "sha256": "e04ea913b4b8924c2c10b3e35484588a0098353dfd0c7530f4a3803d2b78c2b8",
+  "utmos": 3.441
+ },
+ "samples/fr/fr_elodie_1.mp3": {
+  "sha256": "0c0fa938811289dd6f725c32e34b6b97ad88606c0e99b5954c957b1c402c80a0",
+  "utmos": 3.261
+ },
+ "samples/fr/fr_elodie_2.mp3": {
+  "sha256": "9bc21c6fd1bcaad426f093e3a88a2f6d8eda1f855f03133a90456ed5f3bed50e",
+  "utmos": 3.696
+ },
+ "samples/fr/fr_elodie_3.mp3": {
+  "sha256": "428648bfb428ccd7ad324870a6e709fb13e50fab3950457189891c1a990c651b",
+  "utmos": 3.492
+ },
+ "samples/fr/fr_female_1.mp3": {
+  "sha256": "c701c7e89afa2c1e98b9402c27bea55bd018f36f20de05b75b2e592882ac0d1b",
+  "utmos": 3.788
+ },
+ "samples/fr/fr_female_2.mp3": {
+  "sha256": "2abcf620fde1a63af65873a0e522767bb4f722c21018faa9c7ab8202ef0a7217",
+  "utmos": 3.813
+ },
+ "samples/fr/fr_female_3.mp3": {
+  "sha256": "293f700653cfd9f10d67dfbaeec82457fc7835fc6d2d2c850a625ec558414a62",
+  "utmos": 3.937
+ },
+ "samples/fr/fr_julien_1.mp3": {
+  "sha256": "95626e0bc4eb9d70d728181b3b76501307349dd6f12ce09781c62cde4d3b3e13",
+  "utmos": 3.102
+ },
+ "samples/fr/fr_julien_2.mp3": {
+  "sha256": "5e0d4a311d8fe8bb540b25b8e5a39979b01f91eae76fba682deafc2533e7dac1",
+  "utmos": 3.026
+ },
+ "samples/fr/fr_julien_3.mp3": {
+  "sha256": "526c004bc8df57e075b431437998af091d3857797f4879d1df6959c58d1a5195",
+  "utmos": 3.324
+ },
+ "samples/fr/fr_male_1.mp3": {
+  "sha256": "a57ad605b960e68c71259a4976f122c0f8cc0fefc74aa28d76bb6e5e0f787f66",
+  "utmos": 3.8
+ },
+ "samples/fr/fr_male_2.mp3": {
+  "sha256": "cb4bc17eb3c53744b7e0cacc8ed797908ded99cf1dd65d42e629dcbe47a9be99",
+  "utmos": 3.701
+ },
+ "samples/fr/fr_male_3.mp3": {
+  "sha256": "ebcbf903715442aabc21ce8cf436a4e2ee8040b1b21497ffb84a3ff3a242a685",
+  "utmos": 3.816
+ },
+ "samples/hi/hi_female_1.mp3": {
+  "sha256": "d8af1e5ebcfbf0b127679025dd79a1ec0632692e840e6c94a7a86f08c95ddc62",
+  "utmos": 3.47
+ },
+ "samples/hi/hi_female_2.mp3": {
+  "sha256": "1b4e3827d03d051c71f1b1eb1d81ac2710268facd795a8e352b27541cc67066e",
+  "utmos": 3.54
+ },
+ "samples/hi/hi_female_3.mp3": {
+  "sha256": "b29308255fec6b3b43a1c8b02628176eede0cd6bb9ad1a0f9d86ca9b83f455b1",
+  "utmos": 3.473
+ },
+ "samples/hi/hi_male_1.mp3": {
+  "sha256": "e38fb45d97174ee54ca7910b58c8a34d97a793331b4ed19724a8019634944e4a",
+  "utmos": 3.527
+ },
+ "samples/hi/hi_male_2.mp3": {
+  "sha256": "236532a2fc91dd48e1b0b8ae4a5954b3e7045b5bb797ca6080a9e3c57dd39e1c",
+  "utmos": 3.644
+ },
+ "samples/hi/hi_male_3.mp3": {
+  "sha256": "cdb6ba537394b6330e01eb2d5842fa5985b9c235043f2f14aa76ab44561835a8",
+  "utmos": 3.633
+ },
+ "samples/it/it_alessia_1.mp3": {
+  "sha256": "da8abf5f8be209ff80463ddc7c1f0608fe570ba189c0a029c181d307bcd3d18f",
+  "utmos": 3.756
+ },
+ "samples/it/it_alessia_2.mp3": {
+  "sha256": "a3e5511aea4edc3e701aa8fb066e485bfef35493b4358fffdf5e3dd17089c4c0",
+  "utmos": 3.88
+ },
+ "samples/it/it_alessia_3.mp3": {
+  "sha256": "8372451ec2c3e82ee565cbfaa938006f23984d92b174ecedba58204812091db0",
+  "utmos": 3.923
+ },
+ "samples/it/it_andrea_1.mp3": {
+  "sha256": "6f681a94948d6bd6fe61013cc4536f2e7707bf35549adbb59fabd869a58f8fd8",
+  "utmos": 4.007
+ },
+ "samples/it/it_andrea_2.mp3": {
+  "sha256": "bf50b44446dd7dab9c233c9d7d3977b84d5985d018c8464e5fafba119d80d6df",
+  "utmos": 3.921
+ },
+ "samples/it/it_andrea_3.mp3": {
+  "sha256": "81d9d47db06a4b72217d6b56eee1151b72e568bc895c07025d500ad8e1c24033",
+  "utmos": 3.845
+ },
+ "samples/it/it_chiara_1.mp3": {
+  "sha256": "bbe01881e75136b2790156c417db757813eba9c471757a3df85378a44a170c8e",
+  "utmos": 3.962
+ },
+ "samples/it/it_chiara_2.mp3": {
+  "sha256": "8daf7bf7d0a48927d3e153ae4cba40fe50403ebdb591967f19bdbc7c372363a1",
+  "utmos": 3.878
+ },
+ "samples/it/it_chiara_3.mp3": {
+  "sha256": "567a19846dd21da5c696fd48f9b80fce28bb63a48b56a6fc0336067a86fd5bda",
+  "utmos": 3.819
+ },
+ "samples/it/it_female_1.mp3": {
+  "sha256": "98a04dfcf771414bb3129f03bf0f083bd2ac5902ba294b50487afe5c5b5022de",
+  "utmos": 3.801
+ },
+ "samples/it/it_female_2.mp3": {
+  "sha256": "d9c174301a2be0ca1c3527b1ffb8a904f225cc73c6b88caafc611de740d88d40",
+  "utmos": 3.901
+ },
+ "samples/it/it_female_3.mp3": {
+  "sha256": "c9e884cd30711ff68c207e464dcd1bf565f05c4e4b32f23f5cc5b767a669bd68",
+  "utmos": 3.885
+ },
+ "samples/it/it_francesca_1.mp3": {
+  "sha256": "3aed36b30957de5d4aacb449bb8165511d775e874a3e09306a36ad359a65328c",
+  "utmos": 4.278
+ },
+ "samples/it/it_francesca_2.mp3": {
+  "sha256": "fd859e586d75f3862935764605da6450de976847789cafd718527e07f510415d",
+  "utmos": 4.242
+ },
+ "samples/it/it_francesca_3.mp3": {
+  "sha256": "e10deb1bde677224930e5792a7da9522a58b80b957664f7819f929e504f33f51",
+  "utmos": 4.254
+ },
+ "samples/it/it_giulia_1.mp3": {
+  "sha256": "2984aad14cdf7a087ce64ac98c136bd3505ebcb9267819e2738a3ffe915a1b8c",
+  "utmos": 3.432
+ },
+ "samples/it/it_giulia_2.mp3": {
+  "sha256": "a145c9e4c723a3ec6a513be1ffb44a80c08795b65d3ef28b0942d5638018ca77",
+  "utmos": 3.296
+ },
+ "samples/it/it_giulia_3.mp3": {
+  "sha256": "261e78322e2c7a193e4ca47220abea507e5ae3f4d2896671ae5bd4a6a2bac67b",
+  "utmos": 3.183
+ },
+ "samples/it/it_luca_1.mp3": {
+  "sha256": "c9cfe1050be22fe1ceeb540f75329c38fc36fbd6f2c3f94f5b9ba527faeaba05",
+  "utmos": 3.171
+ },
+ "samples/it/it_luca_2.mp3": {
+  "sha256": "89a6558db0733c3b557d8840cd3077524ab585848c02f6435ab9134f1b7e5d85",
+  "utmos": 3.378
+ },
+ "samples/it/it_luca_3.mp3": {
+  "sha256": "5d8e03c802d072447e0a21dcb488df31849b99076a5575291e480765cf2aad0d",
+  "utmos": 3.214
+ },
+ "samples/it/it_male_1.mp3": {
+  "sha256": "2baf457dcef4357c3f55607fb0f879a50400c9afae7a9829dcf2097944ef8489",
+  "utmos": 3.748
+ },
+ "samples/it/it_male_2.mp3": {
+  "sha256": "049fd97df13ef780cb57a1edd59856641c62f1597612a9b458dfac28aef88bd4",
+  "utmos": 3.667
+ },
+ "samples/it/it_male_3.mp3": {
+  "sha256": "3e08df913d2bb095fb72198d36256ad2cb11b52b3ac26e832b3e6203d8c78496",
+  "utmos": 3.538
+ },
+ "samples/it/it_marco_1.mp3": {
+  "sha256": "ae631d55f7edce6e49b7d1af36a9e0192d175b4e639d00a9752ffe61c8998c02",
+  "utmos": 3.392
+ },
+ "samples/it/it_marco_2.mp3": {
+  "sha256": "3600db76411e3dbc39db4457e9fc788adb051fcaa101bafbe7974e9200628b1f",
+  "utmos": 3.208
+ },
+ "samples/it/it_marco_3.mp3": {
+  "sha256": "e5fd092b5468978657efb0be5f4d3fe6395e415d4cbeff1d408cc258755ed741",
+  "utmos": 3.498
+ },
+ "samples/nl/nl_bram_1.mp3": {
+  "sha256": "07363308c03645625e3caf578d0190f376818821441a180d6bf92d0697f47208",
+  "utmos": 3.333
+ },
+ "samples/nl/nl_bram_2.mp3": {
+  "sha256": "d1a618da96fad874f5fcdf2f26a8ed15d7b8b3bb31ec5f021db8b833dec9a325",
+  "utmos": 3.509
+ },
+ "samples/nl/nl_bram_3.mp3": {
+  "sha256": "a505480dcd6b05667787576b31dd93eb0c14ed147bd8a9c7d9c5052f406950d3",
+  "utmos": 3.199
+ },
+ "samples/nl/nl_daan_1.mp3": {
+  "sha256": "a894b307d455b9aa0e7d02376d6598a603c73117405dd96f1491ee1f9b629878",
+  "utmos": 3.476
+ },
+ "samples/nl/nl_daan_2.mp3": {
+  "sha256": "61d8be2adff1c768baa22d759038b2fc1440c3e4bfc2690d11930e4c8ac8b249",
+  "utmos": 3.319
+ },
+ "samples/nl/nl_daan_3.mp3": {
+  "sha256": "64f80e90052684749ef34fa407f8bb7f8343b4592d320f23366e739100611058",
+  "utmos": 3.06
+ },
+ "samples/nl/nl_female_1.mp3": {
+  "sha256": "4674f9196d88ca174fcd4c04916ee854d95c3da436c73b16b26a3a27fd9d59d9",
+  "utmos": 3.915
+ },
+ "samples/nl/nl_female_2.mp3": {
+  "sha256": "6a88f565dcebcfbf1e513eacbfbc3bc1b3188c28c1c1651ae932a24c0733ceaf",
+  "utmos": 3.964
+ },
+ "samples/nl/nl_female_3.mp3": {
+  "sha256": "fb6bdb4a70fe3575954a97745108fb212fdaaa48bfdd002cb1e1c63b3650a272",
+  "utmos": 3.905
+ },
+ "samples/nl/nl_jeroen_1.mp3": {
+  "sha256": "3d0df6c5c1d56adad7c8ba2dbff9e53072ad9193c92f352109df6309ffe7b0e9",
+  "utmos": 3.424
+ },
+ "samples/nl/nl_jeroen_2.mp3": {
+  "sha256": "06edcf68d908d67e569a3b4816a264e2d47af051c45d208f29df26ad9fe0e1ea",
+  "utmos": 3.389
+ },
+ "samples/nl/nl_jeroen_3.mp3": {
+  "sha256": "bde6d6b7272b7e29b898f8afd1c70685344bf41d8b16af854e3e28ed2aa1d97c",
+  "utmos": 3.675
+ },
+ "samples/nl/nl_lotte_1.mp3": {
+  "sha256": "6a43d3ece73b66aa0bee64629d4277b5cc12406fce0a4ae9bfeb1b92144ba270",
+  "utmos": 3.848
+ },
+ "samples/nl/nl_lotte_2.mp3": {
+  "sha256": "3ab2a09edebca4db72548355b0518cdbf0856f3e217d315a53234837e684576e",
+  "utmos": 3.946
+ },
+ "samples/nl/nl_lotte_3.mp3": {
+  "sha256": "564204931b96a489e2eed84aa2c6727d819f94e7be86ab868a8e53b47d16a2f0",
+  "utmos": 4.004
+ },
+ "samples/nl/nl_male_1.mp3": {
+  "sha256": "051cb7155f9aef3be8ed3f095d7d64738cb2355509dcc925d3ce3a3339519238",
+  "utmos": 3.763
+ },
+ "samples/nl/nl_male_2.mp3": {
+  "sha256": "fc39aededa5b20e1aed9000e368ae9ea37f84e5f9389fdbb719605cdf8464f10",
+  "utmos": 3.716
+ },
+ "samples/nl/nl_male_3.mp3": {
+  "sha256": "083250683fa327c11d91874780ecbb15172f466b4dad22b6d8df1fcd1f13aa05",
+  "utmos": 3.904
+ },
+ "samples/nl/nl_sam_1.mp3": {
+  "sha256": "f0b6d5a063036fad5d9f60b81b7c47545185840d150cd2751910c4ffb6b2a427",
+  "utmos": 3.735
+ },
+ "samples/nl/nl_sam_2.mp3": {
+  "sha256": "5fd3009ee60b5872d45e4b9583be6056d75c2182126fba29cd85caf009c74275",
+  "utmos": 3.886
+ },
+ "samples/nl/nl_sam_3.mp3": {
+  "sha256": "efb5bc2dcac3ad3c4f9e1f419ace75226068f88045a2812bcb6d63ff36f67702",
+  "utmos": 3.757
+ },
+ "samples/nl/nl_sanne_1.mp3": {
+  "sha256": "6642a63700820ced43bc407608e5f47f5738e90f7c1b5217c1445c67c752f1e1",
+  "utmos": 3.491
+ },
+ "samples/nl/nl_sanne_2.mp3": {
+  "sha256": "12e4e8e9cd27adcf550cb5b4ebc4cd6ced58d1ec9637632a9dd6f5da6525d0f6",
+  "utmos": 3.644
+ },
+ "samples/nl/nl_sanne_3.mp3": {
+  "sha256": "f58f2dc7f686edd690ee0e038523bede95fadd94d04a9cca94030611fc53245b",
+  "utmos": 3.584
+ },
+ "samples/pt/pt_ana_1.mp3": {
+  "sha256": "c092881f63ed2d6102254cedbcb54e217aedc946a3fe5efdcf3939d3c2cf192d",
+  "utmos": 3.759
+ },
+ "samples/pt/pt_ana_2.mp3": {
+  "sha256": "67a1ede0e2b703fbd061975dc75b6a8ba5b95fc8ed6a9ebb53b7862cc8acd06a",
+  "utmos": 3.831
+ },
+ "samples/pt/pt_ana_3.mp3": {
+  "sha256": "4ef8052160d5cbf9ed5f5d85ba3fa84a0dea20ba6e9c9106d42e35f3f124ba94",
+  "utmos": 3.686
+ },
+ "samples/pt/pt_ariel_1.mp3": {
+  "sha256": "c2467622b453a366804ecb7a0148c9f671b54f8d56909c8440e3c93d433d7d0e",
+  "utmos": 3.964
+ },
+ "samples/pt/pt_ariel_2.mp3": {
+  "sha256": "f7b93301dca5b2b2cc5c5cdc727aefbf333bf0f03d9a6478f8dbd14da5f68dfb",
+  "utmos": 3.948
+ },
+ "samples/pt/pt_ariel_3.mp3": {
+  "sha256": "0f8d02a2e0272dab7f75d9095003809f5c37b454fdcf147f4004564177b49022",
+  "utmos": 4.039
+ },
+ "samples/pt/pt_beatriz_1.mp3": {
+  "sha256": "e139efd9382798b80c3096f6c1ac110ddd0cbd25fdac7e6bac2ffc721876b45c",
+  "utmos": 3.949
+ },
+ "samples/pt/pt_beatriz_2.mp3": {
+  "sha256": "a5b162d31b52aa43e028fbf9a5b175195a58c4c643b464d24657d18b844b833c",
+  "utmos": 3.894
+ },
+ "samples/pt/pt_beatriz_3.mp3": {
+  "sha256": "3c1fefdd36650f6a7facd3f89a3bf82dd175b4431a1ba9084ed04035dc9c9059",
+  "utmos": 3.929
+ },
+ "samples/pt/pt_camila_1.mp3": {
+  "sha256": "12c904c25385c09c6ebfba72d2de512ad749c84c51e201b4103059c799d6043b",
+  "utmos": 2.92
+ },
+ "samples/pt/pt_camila_2.mp3": {
+  "sha256": "829b932a8247cb1ca96e39ebb91ccd574c92e550e6ca293ca94216ed43aeb363",
+  "utmos": 3.516
+ },
+ "samples/pt/pt_camila_3.mp3": {
+  "sha256": "f8d9f42a2718fe709cb73915d30b9315c0e2220b95b9cfff589f55c18026ac13",
+  "utmos": 3.107
+ },
+ "samples/pt/pt_female_1.mp3": {
+  "sha256": "f8bcd8ae9ff4094d76037e3992b7b7664db20159d06e7da8c0da4f990008c20e",
+  "utmos": 3.675
+ },
+ "samples/pt/pt_female_2.mp3": {
+  "sha256": "d445f3df76c144830f0966640b49700cacefe3b9b5bc53a1140d1831aeec3c13",
+  "utmos": 3.743
+ },
+ "samples/pt/pt_female_3.mp3": {
+  "sha256": "a2581ab831f2b6ae61c661b74237672e390386b59be00c15b03e511c9b4499e0",
+  "utmos": 3.767
+ },
+ "samples/pt/pt_joao_1.mp3": {
+  "sha256": "3b78ef6f1a55164e9f83a042552b6ad4bf702f5b8b9d9297c1e111271a8980ba",
+  "utmos": 3.188
+ },
+ "samples/pt/pt_joao_2.mp3": {
+  "sha256": "5bfc7ff3c8bae57432ca5d341bd0f015daf84c01c54f6828d37c51ab8e0dc359",
+  "utmos": 3.386
+ },
+ "samples/pt/pt_joao_3.mp3": {
+  "sha256": "9358db9fb05083cd89bb9e112def52730a7e3f725cd4fd7ea0732bb3ad09f9e1",
+  "utmos": 3.237
+ },
+ "samples/pt/pt_male_1.mp3": {
+  "sha256": "61fdce960c516eab3f7fc2d39d31c5958e80a7a2196bd8fec2d21fce8009d2ca",
+  "utmos": 3.458
+ },
+ "samples/pt/pt_male_2.mp3": {
+  "sha256": "cb73814419c88c7e18c36085976f6017719179c485979749dad9cfd335df9017",
+  "utmos": 3.533
+ },
+ "samples/pt/pt_male_3.mp3": {
+  "sha256": "e82bd3bd6a9d48391ba1333dce36b592da7f033d1902b4bfa0afafe2022c8f4b",
+  "utmos": 3.567
+ },
+ "samples/pt/pt_mariana_1.mp3": {
+  "sha256": "00c386e5e6657f4a0c389b9dec7fb2af3caf262d9fe37dff97f368a3dfa3d666",
+  "utmos": 4.266
+ },
+ "samples/pt/pt_mariana_2.mp3": {
+  "sha256": "d8167eac9011eeea5ab630141137cc5f8fea4fe0380955d4a75cf610f6455c30",
+  "utmos": 4.292
+ },
+ "samples/pt/pt_mariana_3.mp3": {
+  "sha256": "efa34e058f4318fb3e64700caaba6c1bf1177bccd98c1bc26b6af6b57efcd32d",
+  "utmos": 4.311
+ },
+ "samples/pt/pt_pedro_1.mp3": {
+  "sha256": "6563eeaae506a2f9ef7f947abbf78b8d8304241c28ec75202b448eeef20f3c91",
+  "utmos": 3.138
+ },
+ "samples/pt/pt_pedro_2.mp3": {
+  "sha256": "7c655d322d995dbe5631f3f5b47c5b80c219ba894a63b77b7e143c74da7e0b0b",
+  "utmos": 3.564
+ },
+ "samples/pt/pt_pedro_3.mp3": {
+  "sha256": "77f26ef2f57354a73b5a44e3f86248c80e720ba4a0e4aecd5d71b55843b4c3c1",
+  "utmos": 2.963
+ },
+ "samples/pt/pt_rafael_1.mp3": {
+  "sha256": "c513d003908378658cebef72f858932fd19a2adcfc174d84d36994c883f6c5ee",
+  "utmos": 3.102
+ },
+ "samples/pt/pt_rafael_2.mp3": {
+  "sha256": "42c7defc6e7eb74c6ece0e14c2a062ece4bf1c93a6de4f0f73a064cf0eb708a4",
+  "utmos": 3.304
+ },
+ "samples/pt/pt_rafael_3.mp3": {
+  "sha256": "ef1bf5a78cff1fca7d661d65f78e5b101d98f23e0d2a56a947a238df058c5b11",
+  "utmos": 3.107
+ },
+ "samples/pt/pt_tiago_1.mp3": {
+  "sha256": "84dfa31b2fdcdd90506a0119a61c1fa87b1b61cd54bb9d44d83d07b01b920182",
+  "utmos": 3.788
+ },
+ "samples/pt/pt_tiago_2.mp3": {
+  "sha256": "03fa13d7816b59b1a39c20bd28bb7984705a2ae6eaa8f05bd7c70f8e621e24ef",
+  "utmos": 3.519
+ },
+ "samples/pt/pt_tiago_3.mp3": {
+  "sha256": "154275d14a823f9ee1b926e32a205e7b645666842de89ff4758f0f9c037f14fb",
+  "utmos": 3.637
+ }
+}
