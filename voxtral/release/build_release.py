@@ -2,7 +2,8 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = ["click", "loguru", "librosa", "soundfile", "numpy", "scipy", "tqdm",
-#                 "onnxruntime", "kaldi-native-fbank", "huggingface_hub", "pyloudnorm"]
+#                 "onnxruntime", "kaldi-native-fbank", "huggingface_hub", "pyloudnorm",
+#                 "torch", "torchaudio"]
 # ///
 """Assemble the Hugging Face release folder of Voxtral-4B-TTS-2603 with extra voices.
 
@@ -19,6 +20,13 @@ What it reads (all produced by the Track D long-take QC, see `voxtral/cloning/lo
 - `cache/cloning/LONG_<lang>/longform_qc.jsonl` and `longform_qc_60s.jsonl`: one row per
   take with its WER / CER, CAM++ head-vs-tail drift, failed gates, duration and word count.
 - `cache/cloning/LONG_<lang>/wav/<voice>/pNN.wav`: the takes themselves (sample source).
+- `cache/cloning/SAMPLE_RETAKES/<lang>/<voice>/pNN.wav` and `.json`: a new take of a
+  sample whose first take scored under the client's UTMOS threshold, made by
+  `retake_samples.py` (see there). When the wav exists it replaces the long take as the
+  source of that sample, and the json's `text` (the opening sentences of the passage it
+  read) becomes the sample's `passage_text`.
+- `voxtral/release/samples_utmos.json`: the UTMOS22 score of every sample mp3, keyed by
+  file name with the mp3's sha256, so a rebuild only scores the mp3s that changed.
 - `cache/cloning/GRID/pool.json` and `GRID/pt/<voice>.pt`: recipe and embedding of every
   derived voice (hybrids `h_<semantic>_<acoustic>`, mixes `x_<a>_<b>_<c>`).
 - `cache/cloning/backup/{params,tekken}.json`: the pristine configs of the HF snapshot,
@@ -34,7 +42,7 @@ checkout (a git repo of its own, the local copy of the HF repo, ready for
     params.json, tekken.json   the shipped configs plus every kept voice registered
     voice_embedding/*.pt       the 20 shipped voices + the kept derived ones
     voices.json                per-voice metadata (language, rank, donors, pass rates, pace)
-    samples/<lang>/<id>_<k>.mp3, samples/metadata.csv
+    samples/<lang>/<id>_<k>.mp3, samples/metadata.csv (with each sample's UTMOS)
     server/                    Dockerfile, entrypoint, fork patches, compose, client
     README.md                  the model card, rendered from MODEL_CARD.md
     .gitattributes             LFS rules
@@ -62,6 +70,7 @@ back to 7 Euler steps; this repo's entrypoint injects 16 and every QC take was m
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import multiprocessing
@@ -87,11 +96,20 @@ CLONING_CACHE = REPO_ROOT / "cache" / "cloning"
 # of this repo's checkout), the caches stay in this repo's ignored cache.
 ASR_ROOT = REPO_ROOT.parent
 CACHE_DIR = REPO_ROOT / "cache" / "release_ignore_backups"
+# Retaken samples, written by retake_samples.py (see the module docstring).
+SAMPLE_RETAKES = CLONING_CACHE / "SAMPLE_RETAKES"
+# Committed, small, and the record of what the samples scored.
+UTMOS_SCORES = HERE / "samples_utmos.json"
 
 # voices_tool owns the three-file voice registration rules (the .pt, params.json's
 # {name: index}, tekken.json's {name: N}); importing it keeps those rules in one place.
 sys.path.insert(0, str(VOXTRAL_DIR / "cloning"))
 import voices_tool  # noqa: E402
+
+# The release client owns the UTMOS loading and scoring (it ships alone, so it cannot
+# import from here); importing it keeps one scorer for the client's gate and the samples.
+sys.path.insert(0, str(HERE / "server"))
+import client  # noqa: E402
 
 DEFAULT_REPO_ID = "Olicorne/Voxtral-4B-TTS-2603-extra-voices"
 # Order of the language sections in the card: French first (UltiMed's language), then
@@ -538,10 +556,34 @@ def write_registry(*, out: Path, snapshot: Path, voices: list[Voice]) -> None:
     logger.success(f"registry: {len(params_voices)} voices")
 
 
+def sample_source(*, lang: str, internal_id: str, sid: str) -> tuple[Path, str | None]:
+    """Where a sample is cut from: its retake when there is one, else the long QC take.
+
+    Parameters
+    ----------
+    lang, internal_id, sid : str
+        Language, internal voice id and passage, e.g. "fr", "h_frf_arm", "p06".
+
+    Returns
+    -------
+    tuple[Path, str | None]
+        The wav, and the text the retake read (None for a long take, which read the
+        whole passage). E.g. (`SAMPLE_RETAKES/fr/h_frf_arm/p06.wav`, "Le patient ...").
+    """
+    retake = SAMPLE_RETAKES / lang / internal_id / f"{sid}.wav"
+    if retake.is_file():
+        return retake, json.loads(retake.with_suffix(".json").read_text())["text"]
+    return CLONING_CACHE / f"LONG_{lang}" / "wav" / internal_id / f"{sid}.wav", None
+
+
 def make_sample(job: tuple[Path, Path]) -> None:
-    """Cut the first 60 s of a take to mono mp3 with a short fade-out (skips existing)."""
+    """Cut the first 60 s of a take to mono mp3 with a short fade-out.
+
+    Skips an mp3 newer than its wav, like make: a retake written after the mp3 was cut
+    makes the wav newer, so the sample is cut again from it.
+    """
     wav, mp3 = job
-    if mp3.is_file():
+    if mp3.is_file() and mp3.stat().st_mtime >= wav.stat().st_mtime:
         return
     seconds = float(subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)],
@@ -553,18 +595,58 @@ def make_sample(job: tuple[Path, Path]) -> None:
          "-ac", "1", "-b:a", MP3_BITRATE, str(mp3)], check=True)
 
 
+def passage_texts(*, lang: str) -> dict[str, str]:
+    """The long QC passages of a language, `{"p01": "Le patient ...", ...}`."""
+    entries = json.loads((CLONING_CACHE / f"LONG_{lang}" / "sentences.json").read_text())
+    return {entry["sid"]: entry["text"] for entry in entries}
+
+
+def score_samples(*, out: Path, file_names: list[str]) -> dict[str, float]:
+    """UTMOS22 score of each sample mp3, through the `UTMOS_SCORES` cache.
+
+    Parameters
+    ----------
+    out : Path
+        The release folder.
+    file_names : list[str]
+        Every sample, relative to `out`, e.g. ["samples/fr/fr_julien_1.mp3", ...]. The
+        cache is pruned to these names.
+
+    Returns
+    -------
+    dict[str, float]
+        File name -> score, e.g. {"samples/fr/fr_julien_1.mp3": 3.12}. Only mp3s whose
+        sha256 changed since the cache was written are scored again, so the model (and
+        torch) loads only when a sample is new or was cut again.
+    """
+    cache = json.loads(UTMOS_SCORES.read_text()) if UTMOS_SCORES.is_file() else {}
+    gates = client.Gates()  # holds the model, loaded on the first score only
+    for name in tqdm(file_names, desc="UTMOS", leave=False):
+        digest = hashlib.sha256((out / name).read_bytes()).hexdigest()
+        if cache.get(name, {}).get("sha256") == digest:
+            continue
+        import librosa  # only when scoring: librosa's import is slow
+
+        # Native rate (24 kHz): the model resamples to 16 kHz itself.
+        samples, rate = librosa.load(out / name, sr=None, mono=True)
+        cache[name] = {"sha256": digest, "utmos": gates.utmos(samples=samples, rate=rate)}
+    cache = {name: cache[name] for name in sorted(file_names)}
+    UTMOS_SCORES.write_text(json.dumps(cache, indent=1) + "\n")
+    return {name: cache[name]["utmos"] for name in file_names}
+
+
 def write_samples(*, out: Path, voices: list[Voice]) -> None:
-    """Write the mp3 samples and `samples/metadata.csv` (file, voice, passage text)."""
+    """Write the mp3 samples and `samples/metadata.csv` (file, voice, passage, its text, UTMOS)."""
     jobs, rows = [], []
     for voice in voices:
-        run = CLONING_CACHE / f"LONG_{voice.lang}"
-        texts = {entry["sid"]: entry["text"] for entry in json.loads((run / "sentences.json").read_text())}
+        texts = passage_texts(lang=voice.lang)
         (out / "samples" / voice.lang).mkdir(parents=True, exist_ok=True)
         for k, sid in enumerate(voice.sample_sids, start=1):
             rel = f"samples/{voice.lang}/{voice.release_id}_{k}.mp3"
-            jobs.append((run / "wav" / voice.internal_id / f"{sid}.wav", out / rel))
+            wav, retake_text = sample_source(lang=voice.lang, internal_id=voice.internal_id, sid=sid)
+            jobs.append((wav, out / rel))
             rows.append({"file_name": rel, "voice": voice.release_id, "language": voice.lang,
-                         "passage": sid, "passage_text": texts[sid]})
+                         "passage": sid, "passage_text": retake_text or texts[sid]})
     # make_sample skips existing files, so mp3s of voices no longer in the release (or of
     # a sample whose take changed rank) are removed here instead of shipping stale.
     # A file name stays the same when a voice's sample k comes from another take after a
@@ -583,6 +665,9 @@ def write_samples(*, out: Path, voices: list[Voice]) -> None:
         logger.info(f"removed stale sample {stale.relative_to(out)}")
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         list(pool.map(make_sample, jobs))
+    scores = score_samples(out=out, file_names=[row["file_name"] for row in rows])
+    for row in rows:
+        row["utmos"] = f"{scores[row['file_name']]:.2f}"
     with open(metadata, "w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
