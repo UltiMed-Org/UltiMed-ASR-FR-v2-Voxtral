@@ -620,7 +620,9 @@ def score_samples(*, out: Path, file_names: list[str]) -> dict[str, float]:
         torch) loads only when a sample is new or was cut again.
     """
     cache = json.loads(UTMOS_SCORES.read_text()) if UTMOS_SCORES.is_file() else {}
-    gates = client.Gates()  # holds the model, loaded on the first score only
+    # Whole mp3 (utmos_seconds=0), not the client's 10 s head: these 60 s scores fill the
+    # card's utmos column and must stay comparable with the ones already published.
+    gates = client.Gates(utmos_seconds=0)  # holds the model, loaded on the first score only
     for name in tqdm(file_names, desc="UTMOS", leave=False):
         digest = hashlib.sha256((out / name).read_bytes()).hexdigest()
         if cache.get(name, {}).get("sha256") == digest:

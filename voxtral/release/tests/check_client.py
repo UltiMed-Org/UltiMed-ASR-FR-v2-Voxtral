@@ -165,4 +165,21 @@ assert client.utmos_windows(n_samples=12 * rate, rate=rate) == [
     (0, 4 * rate), (4 * rate, 8 * rate), (8 * rate, 12 * rate)]
 assert client.utmos_windows(n_samples=3 * rate, rate=rate) == [(0, 3 * rate)]
 
+# Head only: by default the scorer sees the first 10 s of the 38 s take, which stand for
+# the whole take; utmos_seconds=0 hands it all 38 s.
+assert client.UTMOS_SECONDS == 10.0 and client.Gates().utmos_seconds == 10.0
+scored = []
+
+
+def recording(*, model, device, samples, rate):
+    scored.append(len(samples) / rate)
+    return 3.5
+
+
+client.utmos_score = recording
+client.reroll(**reroll_args, gates=client.Gates())
+client.reroll(**reroll_args, gates=client.Gates(utmos_seconds=0))
+client.reroll(**reroll_args, gates=client.Gates(utmos_seconds=60))  # longer than the take
+assert scored == [10.0, 38.0, 38.0], scored
+
 print("client checks passed")

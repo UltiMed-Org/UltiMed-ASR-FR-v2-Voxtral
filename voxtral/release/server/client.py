@@ -54,8 +54,13 @@ the torch download or a slow CPU is not worth it):
   less certain: a language can sit lower or higher as a whole. The score also falls
   as the scored clip grows: one 60 s French take scored 3.23 in 5 s windows, 3.11 in
   10 s, 2.83 in 30 s and 2.68 whole. The threshold was set on clips of 2 to 7 s
-  (median 3 s), so takes are scored in windows of `UTMOS_WINDOW_SECONDS` (5 s) and
-  the window scores are averaged by duration. Cost: the model (103 M parameters, a
+  (median 3 s), so only the first `--utmos-seconds` (default 10 s) of a take are
+  scored and stand for the whole take, in windows of `UTMOS_WINDOW_SECONDS` (5 s)
+  averaged by duration (10 s = two 5 s windows). `--utmos-seconds 0` scores the whole
+  take in those windows instead: fairer to a take whose static starts late, but a
+  long take then fails more often (75 s takes that sounded fine still scored under
+  3.3), and the rest of a take is the job of the other gates. Example: a 38 s take
+  whose first 10 s score 3.5 passes with the default, whatever its last 28 s score. Cost: the model (103 M parameters, a
   392 MB download into `$TORCH_HOME` on first use) loads once, on the first take. On
   an RTX 3090 Ti it runs about 220x realtime in 0.55 GB of VRAM, so a 60 s take costs
   about 0.3 s and fits next to the server's 17 GB; on CPU about 28x realtime with 8
@@ -164,6 +169,8 @@ UTMOS_THRESHOLD = 3.3
 # 3.3 threshold was set on 2 to 7 s clips and the score falls as the scored clip grows
 # (about 0.4 lower whole than in 5 s windows on a 60 s take), so the windows stay that short.
 UTMOS_WINDOW_SECONDS = 5.0
+# Only the head of a take is scored (see the module docstring); 0 scores the whole take.
+UTMOS_SECONDS = 10.0
 UTMOS_THREADS = 8
 # Pinned tag of tarepan/SpeechMOS, the packaging of UTMOS22 strong (SaruLab, VoiceMOS 2022).
 UTMOS_HUB_REPO = "tarepan/SpeechMOS:v1.2.0"
@@ -459,6 +466,9 @@ def utmos_score(*, model: object, device: str, samples: np.ndarray, rate: int) -
     """
     import torch
 
+    # No seed needed: UTMOS22 in eval mode is deterministic (one clip scored 3 times
+    # gives identical scores, on cuda and on cpu; cuda and cpu differ by about 1e-4),
+    # so a take keeps its score across runs and machines.
     scores, weights = [], []
     with torch.no_grad():
         for start, stop in utmos_windows(n_samples=len(samples), rate=rate):
@@ -508,6 +518,10 @@ class Gates:
         "auto", "cuda" or "cpu".
     utmos_threads : int
         CPU threads for UTMOS.
+    utmos_seconds : float
+        Only the first this many seconds are scored and stand for the whole clip; 0
+        scores the whole clip. Example at 24 kHz with 10: a 38 s take (912,000
+        samples) is scored on its first 240,000 samples, as two 5 s windows.
     """
 
     code_dump_dir: Path | None = None
@@ -516,15 +530,18 @@ class Gates:
     utmos_threshold: float | None = UTMOS_THRESHOLD
     utmos_device: str = "auto"
     utmos_threads: int = UTMOS_THREADS
+    utmos_seconds: float = UTMOS_SECONDS
     _campplus: object = field(default=None, repr=False)
     _utmos: tuple[object, str] | None = field(default=None, repr=False)
     _warned_no_dump: bool = field(default=False, repr=False)
 
     def utmos(self, *, samples: np.ndarray, rate: int) -> float:
-        """UTMOS of a clip, loading the model on first use (see `utmos_score`)."""
+        """UTMOS of a clip's first `utmos_seconds`, loading the model on first use."""
         if self._utmos is None:
             self._utmos = load_utmos(device=self.utmos_device, threads=self.utmos_threads)
         model, device = self._utmos
+        if self.utmos_seconds > 0:
+            samples = samples[:int(self.utmos_seconds * rate)]
         return utmos_score(model=model, device=device, samples=samples, rate=rate)
 
     def judge(self, *, take: Take, samples: np.ndarray, rate: int, tag: str | None) -> None:
@@ -648,6 +665,10 @@ def reroll(*, url: str, text: str, voice: str, words_per_second: float, attempts
               help="Reroll takes that sound unnatural (UTMOS22 under --utmos-threshold).")
 @click.option("--utmos-threshold", default=UTMOS_THRESHOLD, show_default=True,
               help="UTMOS under which a take is rerolled (set by ear on French takes).")
+@click.option("--utmos-seconds", default=UTMOS_SECONDS, show_default=True,
+              type=click.FloatRange(min=0),
+              help="Score only the first N seconds of a take, standing for the whole take; "
+                   "0 scores the whole take (in 5 s windows).")
 @click.option("--utmos-device", type=click.Choice(["auto", "cuda", "cpu"]), default="auto",
               show_default=True, help="Where UTMOS runs; auto = CUDA when available.")
 @click.option("--utmos-threads", default=UTMOS_THREADS, show_default=True, type=click.IntRange(min=1),
@@ -659,7 +680,7 @@ def main(voice: str, text: str | None, text_file: Path | None, output: Path, url
          attempts: int, seed: int | None, cfg_alpha: float, euler_steps: int,
          check_codes: bool, code_dump_dir: Path, check_drift: bool, drift_min_seconds: float,
          drift_threshold: float, check_utmos: bool, utmos_threshold: float, utmos_device: str,
-         utmos_threads: int, voices_json: Path, timeout: float) -> None:
+         utmos_seconds: float, utmos_threads: int, voices_json: Path, timeout: float) -> None:
     """Synthesize TEXT with VOICE, rerolling takes that fail a gate with a new seed."""
     if (text is None) == (text_file is None):
         raise click.UsageError("give exactly one of --text and --text-file")
@@ -678,7 +699,8 @@ def main(voice: str, text: str | None, text_file: Path | None, output: Path, url
                   drift_min_seconds=drift_min_seconds if check_drift else None,
                   drift_threshold=drift_threshold,
                   utmos_threshold=utmos_threshold if check_utmos else None,
-                  utmos_device=utmos_device, utmos_threads=utmos_threads)
+                  utmos_device=utmos_device, utmos_threads=utmos_threads,
+                  utmos_seconds=utmos_seconds)
     take, passed = reroll(url=url, text=text, voice=voice,
                           words_per_second=load_rate(voices_json=voices_json, voice=voice),
                           attempts=attempts, seed=seed if seed is not None else random.randrange(2**31),
