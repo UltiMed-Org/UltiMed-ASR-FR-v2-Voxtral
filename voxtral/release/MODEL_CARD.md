@@ -175,7 +175,7 @@ Arabic and Hindi: no derived voice was good enough, so only Mistral's voices shi
 - **Median WER (60 s)**: Whisper large-v3 turbo against the text read, on the 60 s prefixes. Part of it is the judge, not the voice (numbers written as words, proper names).
 - **Pitch**: median F0 over 30 s of one clean take.
 - **Same timbre as**: the other voices of the language whose CAM++ similarity is at least {{SAME_TIMBRE}}, with it in percent.
-- **Samples**: the first 60 s of the 3 cleanest takes. Their texts and UTMOS scores are in `samples/metadata.csv`. A sample whose UTMOS was under 3.3 was drawn again with `client.py` (same voice, the opening sentences of the same passage, up to 6 takes) and replaced when the new take scored higher.
+- **Samples**: the first 60 s of the 3 cleanest takes. Their texts and UTMOS scores are in `samples/metadata.csv`. A sample whose UTMOS was under 3.3 was drawn again with `client.py` (same voice, the opening sentences of the same passage, up to 6 takes, then up to 20 more for the ones whose first 60 s were still under 3.3) and replaced when the new take's first 60 s scored higher. The scores in `metadata.csv` are those of the mp3s, which can sit a little under their wav (e.g. 3.29 for a wav at 3.30).
 
 </details>
 

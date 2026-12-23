@@ -28,15 +28,21 @@ the mean per language and per voice and the samples under the threshold.
 the opening sentences of the same passage: whole sentences until the voice's pace
 predicts `RETAKE_SECONDS` (75 s), so the 60 s cut ends inside speech yet the take stays
 near the 60 s the voices were selected on, instead of the whole 2 minute passage. Every
-gate of the client runs (length, codes, drift, UTMOS), with up to 6 takes; when none
-passes the client returns the best one. The new take is kept, as
-`cache/cloning/SAMPLE_RETAKES/<lang>/<voice>/<sid>.wav` plus a `.json` with its text and
-scores, only when its first 60 s score above the sample it replaces; otherwise only the
-`.json` is written (`kept: false`) so a rerun skips it. Example: fr_julien_2 (voice
+gate of the client runs (length, codes, drift, UTMOS on the first 60 s, the part that
+ships), with up to 6 takes; when none passes the client returns the best one. The new
+take is kept, as `cache/cloning/SAMPLE_RETAKES/<lang>/<voice>/<sid>.wav` plus a `.json`
+with its text and scores, only when its first 60 s score above the sample it replaces
+(the kept retake's first 60 s when there is one, else the mp3); otherwise the `.json`
+only records the round (`kept: false`) so a rerun skips it, and an earlier kept wav stays. Example: fr_julien_2 (voice
 h_frf_arm, passage p08) scored 3.03; the retake reads the opening sentences of p08 up to
 about 200 words (75 s at 2.66 words/s); say take 1 scores 3.18 and is rerolled, take 2
 scores 3.41 and passes: its first 60 s score, say 3.39, beats 3.03, so it is kept. Then `build_release.py`
 cuts the mp3 from it, scores it and writes its text into `samples/metadata.csv`.
+
+A second round for the stubborn ones: `--only` names the samples to draw again (even if
+already retaken), e.g. `retake --only samples/es/es_pablo_1.mp3 --attempts 20 --seed
+20261228` (seeds past the 20261222 to 20261227 of the first round). Every round is listed
+under `rounds` in the `.json`, with the takes it used.
 
 The server is this repo's root `docker-compose.yml` service `voxtral-tts` (it registers
 the internal voice ids, e.g. `h_frf_arm` for fr_julien); `retake_samples.sh` starts it,
@@ -53,7 +59,6 @@ import sys
 from pathlib import Path
 
 import click
-import numpy as np
 from loguru import logger
 
 HERE = Path(__file__).resolve().parent
@@ -154,16 +159,28 @@ def score(release_dir: Path, threshold: float) -> None:
 @click.option("--seed", default=20261222, show_default=True,
               help="Seed of the first take of every sample (reproducible retakes).")
 @click.option("--force", is_flag=True, help="Draw again samples that already have a retake.")
-def retake(release_dir: Path, url: str, threshold: float, attempts: int, seed: int, force: bool) -> None:
-    """Draw again every sample whose UTMOS (from `score`) is under THRESHOLD."""
+@click.option("--only", multiple=True,
+              help="Draw again only these samples (repeatable, e.g. samples/es/es_pablo_1.mp3), "
+                   "under THRESHOLD or not, even if already retaken.")
+def retake(release_dir: Path, url: str, threshold: float, attempts: int, seed: int, force: bool,
+           only: tuple[str, ...]) -> None:
+    """Draw again every sample whose UTMOS (from `score`) is under THRESHOLD, or the --only ones."""
     rows = read_metadata(release_dir=release_dir)
     scores = build_release.score_samples(out=release_dir, file_names=[row["file_name"] for row in rows])
     voices = json.loads((release_dir / "voices.json").read_text())
     CODE_DUMP_DIR.mkdir(parents=True, exist_ok=True)  # the server writes there, never creates it
+    # The gate scores the first 60 s, the part that ships, so a take passes exactly when
+    # its sample would reach THRESHOLD, and reroll stops there.
     gates = client.Gates(code_dump_dir=CODE_DUMP_DIR, drift_min_seconds=2 * client.DRIFT_SECONDS,
-                         utmos_threshold=threshold)
-    todo = [row for row in rows if scores[row["file_name"]] < threshold]
-    logger.info(f"{len(todo)} of {len(rows)} samples under {threshold}")
+                         utmos_threshold=threshold, utmos_seconds=build_release.SAMPLE_SECONDS)
+    if only:
+        unknown = set(only) - {row["file_name"] for row in rows}
+        if unknown:
+            raise click.BadParameter(f"not in metadata.csv: {sorted(unknown)}", param_hint="--only")
+        todo = [row for row in rows if row["file_name"] in only]
+    else:
+        todo = [row for row in rows if scores[row["file_name"]] < threshold]
+    logger.info(f"{len(todo)} of {len(rows)} samples to draw again")
     texts_by_lang: dict[str, dict[str, str]] = {}
     kept_count = 0
     for index, row in enumerate(todo, start=1):
@@ -171,37 +188,51 @@ def retake(release_dir: Path, url: str, threshold: float, attempts: int, seed: i
         lang, internal, sid = row["language"], meta["internal_id"], row["passage"]
         wav = build_release.SAMPLE_RETAKES / lang / internal / f"{sid}.wav"
         sidecar = wav.with_suffix(".json")
-        if sidecar.is_file() and not force:
+        if sidecar.is_file() and not (force or only):
             logger.info(f"[{index}/{len(todo)}] {row['file_name']}: already retaken, skipped")
             continue
         texts = texts_by_lang.setdefault(lang, build_release.passage_texts(lang=lang))
         rate = meta["words_per_second"] or client.DEFAULT_WORDS_PER_SECOND
         text = client.clean_text(text=opening_sentences(text=texts[sid], words_per_second=rate,
                                                         seconds=RETAKE_SECONDS))
-        logger.info(f"[{index}/{len(todo)}] {row['file_name']} ({internal}, {sid}, was "
-                    f"{scores[row['file_name']]:.2f}): {len(text.split())} words")
+        previous = json.loads(sidecar.read_text()) if sidecar.is_file() else None
+        # What the take must beat: the kept retake's first 60 s, else the shipped mp3.
+        baseline = (previous["first_60s_utmos"] if previous and previous["kept"] and wav.is_file()
+                    else scores[row["file_name"]])
+        logger.info(f"[{index}/{len(todo)}] {row['file_name']} ({internal}, {sid}, to beat "
+                    f"{baseline:.2f}): {len(text.split())} words")
         take, passed = client.reroll(url=url, text=text, voice=internal, words_per_second=rate,
                                      attempts=attempts, seed=seed, cfg_alpha=2.0, euler_steps=16,
                                      timeout=600.0, gates=gates)
-        # Judge the part that ships: the sample is the first 60 s of the take.
-        samples, sample_rate = client.decode_wav(payload=take.payload)
-        head = samples[:int(build_release.SAMPLE_SECONDS * sample_rate)]
-        head_utmos = gates.utmos(samples=head.astype(np.float32), rate=sample_rate)
-        kept = head_utmos > scores[row["file_name"]]
-        wav.parent.mkdir(parents=True, exist_ok=True)
+        # reroll stops at the first passing take, whose seed tells how many were drawn.
+        takes_used = take.seed - seed + 1 if passed else attempts
+        kept = take.utmos > baseline
+        round_record = {"seed": seed, "attempts": attempts, "takes_used": takes_used,
+                        "best_seed": take.seed, "passed": passed, "failures": take.failures,
+                        "first_60s_utmos": take.utmos, "to_beat": baseline, "kept": kept}
+        # Sidecars of the first round have no `rounds`: their own fields are that round.
+        rounds = (previous.get("rounds") or [{
+            "best_seed": previous["seed"], "passed": previous["passed"],
+            "failures": previous["failures"], "first_60s_utmos": previous["first_60s_utmos"],
+            "to_beat": previous["original_utmos"], "kept": previous["kept"]}]) if previous else []
         if kept:
+            wav.parent.mkdir(parents=True, exist_ok=True)
             wav.write_bytes(take.payload)
             kept_count += 1
+            current = {"file_name": row["file_name"], "voice": row["voice"], "text": text,
+                       "seed": take.seed, "passed": passed, "failures": take.failures,
+                       "take_seconds": round(take.seconds, 2), "first_60s_utmos": take.utmos,
+                       "original_utmos": previous["original_utmos"] if previous else scores[row["file_name"]],
+                       "kept": True}
         else:
-            wav.unlink(missing_ok=True)
-        sidecar.write_text(json.dumps({
-            "file_name": row["file_name"], "voice": row["voice"], "text": text, "seed": take.seed,
-            "passed": passed, "failures": take.failures, "take_seconds": round(take.seconds, 2),
-            "take_utmos": take.utmos, "first_60s_utmos": head_utmos,
-            "original_utmos": scores[row["file_name"]], "kept": kept,
-        }, indent=1, ensure_ascii=False) + "\n")
-        logger.info(f"  first 60 s {head_utmos:.2f} vs {scores[row['file_name']]:.2f}: "
-                    + ("kept" if kept else "original kept"))
+            # The fields keep describing what ships (an earlier retake or the original).
+            current = previous or {"file_name": row["file_name"], "voice": row["voice"], "text": text,
+                                   "original_utmos": scores[row["file_name"]], "kept": False}
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps({**current, "rounds": rounds + [round_record]},
+                                      indent=1, ensure_ascii=False) + "\n")
+        logger.info(f"  {takes_used} take(s), best first 60 s {take.utmos:.2f} vs {baseline:.2f}: "
+                    + ("kept" if kept else "previous sample kept"))
     logger.success(f"retakes kept: {kept_count} this run; rebuild with build_release.py to cut the mp3s")
 
 
