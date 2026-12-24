@@ -1,0 +1,4 @@
+{
+  "_comment": "Ear verdicts of the repo owner on kept derived voices, keyed by internal id. A voice listed here keeps its place in the release (it passed every gate) but is ranked after the unlisted voices of its language, and its note is printed under the language table of the card and in voices.json. Use it when the gates and UTMOS miss something a listener hears, e.g. a voice that reads every word right but sounds clearly less natural than its neighbours.",
+  "h_esf_arm": "Clearly less natural than the other Spanish voices when listened to side by side (owner's ear check, December 2026), although it passes every gate. Ranked last for that reason; prefer another Spanish voice."
+}

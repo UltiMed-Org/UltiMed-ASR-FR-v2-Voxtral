@@ -32,6 +32,8 @@ What it reads (all produced by the Track D long-take QC, see `voxtral/cloning/lo
 - `cache/cloning/backup/{params,tekken}.json`: the pristine configs of the HF snapshot,
   holding only the 20 voices Mistral shipped (plus `n_decoding_steps: 16`, see below).
 - `voxtral/release/voice_names.json`: the display name of each kept derived voice.
+- `voxtral/release/listening_notes.json`: the owner's ear verdicts, internal id -> note
+  (see Listening notes below).
 
 What it writes, into `<ASR projects root>/<repo name>/`, i.e. next to this repo's
 checkout (a git repo of its own, the local copy of the HF repo, ready for
@@ -61,6 +63,13 @@ The threshold is calibrated on the data itself, e.g. on the December 2026 build:
 shipped voices, distinct speakers by construction, are at most 0.61 apart, while voices
 sharing an acoustic donor are at least 0.74 alike (median 0.93, as close as two takes of
 one voice), so 0.65 sits in the gap.
+
+Listening notes (user decision): the gates judge what a recogniser and a speaker model can
+measure, not how natural a voice sounds. A kept voice that a listener finds clearly worse
+than its neighbours, e.g. Spanish Pablo (`h_esf_arm`), gets a note in
+`listening_notes.json`: it stays in the release but is ranked after every unnoted voice of
+its language (before the same-timbre pass, so a noted voice also loses any tie against a
+twin), and the note is printed under the language table and stored in voices.json.
 
 `n_decoding_steps: 16` in params.json: upstream ships no such key and vllm-omni then falls
 back to 7 Euler steps; this repo's entrypoint injects 16 and every QC take was made at 16
@@ -163,6 +172,9 @@ class Voice:
     sample_sids: list[str] = field(default_factory=list)
     # Release ids of the voices of the same language at or above SAME_TIMBRE, most alike first.
     same_timbre: list[str] = field(default_factory=list)
+    # The owner's ear verdict from listening_notes.json, "" when none. A noted voice ranks
+    # after the unnoted ones of its language (see collect_language).
+    listening_note: str = ""
     # Unit-norm mean CAM++ embedding over the voice's takes (192 floats). Working data
     # only: left out of voices.json.
     timbre: list[float] = field(default_factory=list, repr=False)
@@ -196,7 +208,7 @@ def median_or_nan(values: list[float]) -> float:
     return statistics.median(values) if values else float("nan")
 
 
-def collect_language(*, lang: str, pool: dict, names: dict) -> list[Voice]:
+def collect_language(*, lang: str, pool: dict, names: dict, notes: dict[str, str]) -> list[Voice]:
     """Select, describe and rank the voices of one language from its LONG run.
 
     Parameters
@@ -207,6 +219,9 @@ def collect_language(*, lang: str, pool: dict, names: dict) -> list[Voice]:
         `GRID/pool.json` entries keyed by voice name.
     names : dict
         `voice_names.json`, internal id -> display name.
+    notes : dict[str, str]
+        `listening_notes.json`, internal id -> the owner's ear verdict. A noted voice is
+        ranked after every unnoted one, e.g. Spanish ranks `[marta, paula, ..., pablo]`.
 
     Returns
     -------
@@ -257,6 +272,7 @@ def collect_language(*, lang: str, pool: dict, names: dict) -> list[Voice]:
             # to words / this rate, so it must be the voice's pace on long passages.
             words_per_second=median_or_nan([row["words"] / row["seconds"] for row in clean_whole
                                             if row["seconds"] > 0]),
+            listening_note=notes.get(internal, ""),
         )
         # Samples: the cleanest 60 s prefixes, preferring takes that also held to the end,
         # e.g. p04 (passes whole, WER 0.6 pct) before p09 (passes only at 60 s, WER 0.3).
@@ -272,7 +288,7 @@ def collect_language(*, lang: str, pool: dict, names: dict) -> list[Voice]:
         return passed / scored if scored else 0.0
 
     kept = sorted((v for v in voices if v.kept),
-                  key=lambda v: (-whole_rate(v), v.median_error_60s, v.internal_id))
+                  key=lambda v: (bool(v.listening_note), -whole_rate(v), v.median_error_60s, v.internal_id))
     for rank, voice in enumerate(kept, start=1):
         voice.rank = rank
     others = sorted((v for v in voices if not v.kept), key=lambda v: v.internal_id)
@@ -721,6 +737,10 @@ def language_section(*, lang: str, voices: list[Voice], repo_id: str) -> str:
         text += ("Only Mistral's own voices ship for this language: the derivation technique did not yield "
                  "voices that read it reliably. Their QC numbers are shown for reference, they are not ranked by the rule.\n\n")
     text += header + "".join(row(v, str(v.rank) if lang not in DEFAULT_ONLY else "-") for v in kept)
+    noted = [v for v in voices if v.listening_note]
+    if noted:
+        text += "\n**Listening notes**:\n\n" + "".join(
+            f"- {v.name} (`{v.release_id}`): {v.listening_note}\n" for v in noted)
     if others:
         text += ("\nMistral voices of this language outside the ranking (still in the model under their original id). "
                  "The QC funnel gave voices 3, then 6, then 13 takes: a voice shown with fewer than 13 was not "
@@ -838,7 +858,10 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     pool = {entry["name"]: entry for entry in json.loads((CLONING_CACHE / "GRID" / "pool.json").read_text())}
     names = {key: value for key, value in json.loads((HERE / "voice_names.json").read_text()).items()
              if not key.startswith("_")}
-    voices = [voice for lang in LANGS for voice in collect_language(lang=lang, pool=pool, names=names)]
+    notes = {key: value for key, value in json.loads((HERE / "listening_notes.json").read_text()).items()
+             if not key.startswith("_")}
+    voices = [voice for lang in LANGS
+              for voice in collect_language(lang=lang, pool=pool, names=names, notes=notes)]
 
     release_ids = [v.release_id for v in voices]
     duplicates = {rid for rid in release_ids if release_ids.count(rid) > 1}
@@ -847,6 +870,9 @@ def main(repo_id: str, out_root: Path, dry_run: bool) -> None:
     unused = set(names) - {v.internal_id for v in voices if not v.shipped}
     if unused:
         logger.warning(f"names given to voices that are not kept: {sorted(unused)}")
+    stale_notes = set(notes) - {v.internal_id for v in voices}
+    if stale_notes:
+        logger.warning(f"listening notes on voices that are not in the release: {sorted(stale_notes)}")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     per_take = fill_timbre(voices=voices, cache_path=CACHE_DIR / "campplus_cache.json")
     calibration, take_median = timbre_calibration(voices=voices, per_take=per_take)
